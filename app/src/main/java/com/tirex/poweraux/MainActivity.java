@@ -1,0 +1,1272 @@
+package com.tirex.poweraux;
+
+import android.Manifest;
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.app.Activity;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.animation.AccelerateInterpolator;
+import android.view.animation.DecelerateInterpolator;
+import android.widget.AdapterView;
+import android.widget.BaseAdapter;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public final class MainActivity extends Activity implements AudioService.Listener {
+
+    private static final int REQ_PERM = 11;
+    private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
+    private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
+
+    private Prefs prefs;
+    private boolean dark;
+    private Theme.Scheme cs;
+
+    private FrameLayout root;
+    private FrameLayout content;
+    private View libraryView;
+    private View playerView;
+    private View settingsView;
+
+    // library
+    private ListView songsList;
+    private ListView albumsList;
+    private SongAdapter songAdapter;
+    private AlbumAdapter albumAdapter;
+    private Ui.Chip tabSongs;
+    private Ui.Chip tabAlbums;
+    private boolean showAlbums = false;
+    private LinearLayout emptyView;
+    private TextView emptyTitle;
+    private TextView emptySub;
+    private Ui.Chip emptyAction;
+    private FrameLayout miniWrap;
+    private FrameLayout miniCard;
+    private ImageView miniArt;
+    private TextView miniTitle;
+    private TextView miniSub;
+    private Ui.IconView miniPlay;
+    private View miniBarFill;
+    private Drawable phList;
+    private Drawable phMini;
+    private Drawable phBig;
+
+    // player
+    private FrameLayout artWrap;
+    private ImageView playerArt;
+    private TextView pTitle;
+    private TextView pSub;
+    private TextView pTime;
+    private TextView pTotal;
+    private Ui.M3Slider pSlider;
+    private Ui.IconView btnPlay;
+    private Ui.IconView btnNext;
+    private Ui.IconView btnPrev;
+    private Ui.IconView btnShuffle;
+    private Ui.IconView btnRepeat;
+    private Ui.Chip chipCf;
+    private Ui.Chip chip432;
+    private boolean playerOpen = false;
+    private boolean restorePlayer = false;
+    private boolean sliderDragging = false;
+
+    // settings
+    private Ui.Chip modeSystem;
+    private Ui.Chip modeLight;
+    private Ui.Chip modeDark;
+    private Ui.Chip wallChip;
+    private View[] seedDots;
+    private Ui.M3Switch swCf;
+    private Ui.M3Switch sw432;
+    private Ui.M3Slider cfSlider;
+    private TextView cfValue;
+    private boolean settingsOpen = false;
+
+    // data
+    private final List<Library.Song> songs = new ArrayList<>();
+    private final List<Library.Album> albums = new ArrayList<>();
+    private boolean scanned = false;
+    private AudioService svc;
+    private boolean resumed = false;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final ExecutorService bg = Executors.newSingleThreadExecutor();
+
+    // ------------------------------------------------------------------
+    // lifecycle
+    // ------------------------------------------------------------------
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        prefs = new Prefs(this);
+
+        int mode = prefs.themeMode();
+        dark = mode == 2 || (mode == 0 && Theme.systemIsDark(this));
+        int seed = prefs.themeSeed();
+        if (seed == -1) seed = Theme.wallpaperSeed(this);
+        cs = Theme.build(seed, dark);
+
+        buildUi();
+        setupWindow();
+        startService(new Intent(this, AudioService.class));
+
+        if (hasPermission()) scanLibrary();
+        else showNeedPermission();
+
+        if (savedInstanceState != null) {
+            if (savedInstanceState.getBoolean("settings_open", false)) openSettings(false);
+            if (savedInstanceState.getBoolean("player_open", false)) restorePlayer = true;
+        }
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putBoolean("settings_open", settingsOpen);
+        outState.putBoolean("player_open", playerOpen || restorePlayer);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+        svc = AudioService.get();
+        if (svc != null) svc.setListener(this);
+        else ui.postDelayed(bindRetry, 120);
+        if (hasPermission() && !scanned) scanLibrary();
+        if (hasPermission()) updateEmpty();
+        updateMini();
+        updatePlayer();
+        tryRestorePlayer();
+        ui.removeCallbacks(tick);
+        ui.post(tick);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        resumed = false;
+        if (svc != null) svc.setListener(null);
+        ui.removeCallbacks(tick);
+        ui.removeCallbacks(bindRetry);
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        bg.shutdownNow();
+        ui.removeCallbacksAndMessages(null);
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (settingsOpen) {
+            closeSettings();
+            return;
+        }
+        if (playerOpen) {
+            closePlayer(true);
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    @Override
+    public void onServiceUpdate() {
+        updateMini();
+        updatePlayer();
+        tryRestorePlayer();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQ_PERM) return;
+        if (hasPermission()) {
+            scanLibrary();
+        } else {
+            showNeedPermission();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // window
+    // ------------------------------------------------------------------
+
+    private void setupWindow() {
+        Window w = getWindow();
+        if (Build.VERSION.SDK_INT >= 30) {
+            w.setStatusBarColor(Color.TRANSPARENT);
+            w.setNavigationBarColor(Color.TRANSPARENT);
+            w.setNavigationBarContrastEnforced(false);
+            w.setDecorFitsSystemWindows(false);
+            WindowInsetsController ic = w.getDecorView().getWindowInsetsController();
+            if (ic != null) {
+                int flags = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                ic.setSystemBarsAppearance(dark ? 0 : flags, flags);
+            }
+        } else {
+            w.setStatusBarColor(cs.surface);
+            w.setNavigationBarColor(cs.surface);
+            View decor = w.getDecorView();
+            int flags = 0;
+            if (!dark) {
+                flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                if (Build.VERSION.SDK_INT >= 27) flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            }
+            decor.setSystemUiVisibility(flags);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // ui assembly
+    // ------------------------------------------------------------------
+
+    private void buildUi() {
+        root = new FrameLayout(this);
+        root.setBackgroundColor(cs.surface);
+        content = new FrameLayout(this);
+        content.setBackgroundColor(cs.surface);
+        root.addView(content, new FrameLayout.LayoutParams(MATCH, MATCH));
+
+        phList = new Ui.ArtPlaceholder(cs.surfaceContainerHighest, cs.onSurfaceVariant, Ui.dp(this, 10));
+        phMini = new Ui.ArtPlaceholder(cs.surfaceContainerHighest, cs.onSurfaceVariant, Ui.dp(this, 10));
+        phBig = new Ui.ArtPlaceholder(cs.surfaceContainerHigh, cs.onSurfaceVariant, Ui.dp(this, 20));
+
+        libraryView = buildLibrary();
+        playerView = buildPlayer();
+        settingsView = buildSettings();
+
+        content.addView(libraryView, new FrameLayout.LayoutParams(MATCH, MATCH));
+        content.addView(playerView, new FrameLayout.LayoutParams(MATCH, MATCH));
+        content.addView(settingsView, new FrameLayout.LayoutParams(MATCH, MATCH));
+        playerView.setVisibility(View.GONE);
+        settingsView.setVisibility(View.GONE);
+
+        if (Build.VERSION.SDK_INT >= 30) {
+            root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+                @Override
+                public WindowInsets onApplyWindowInsets(View v, WindowInsets in) {
+                    android.graphics.Insets i = in.getInsets(
+                            WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                    content.setPadding(i.left, i.top, i.right, i.bottom);
+                    return in;
+                }
+            });
+            root.requestApplyInsets();
+        }
+        setContentView(root);
+    }
+
+    private LinearLayout buildLibrary() {
+        LinearLayout v = new LinearLayout(this);
+        v.setOrientation(LinearLayout.VERTICAL);
+        v.setBackgroundColor(cs.surface);
+
+        // header
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(Ui.dpi(this, 24), Ui.dpi(this, 14), Ui.dpi(this, 12), Ui.dpi(this, 4));
+        TextView title = Ui.text(this, "PowerAux", 28, cs.onSurface, true);
+        header.addView(title, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        header.addView(Ui.iconButton(this, Icon.TUNE, cs.onSurfaceVariant, cs.ripple, 24, 44,
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View x) {
+                        openSettings(true);
+                    }
+                }));
+        v.addView(header);
+
+        // tabs
+        LinearLayout tabs = new LinearLayout(this);
+        tabs.setOrientation(LinearLayout.HORIZONTAL);
+        tabs.setPadding(Ui.dpi(this, 20), Ui.dpi(this, 8), Ui.dpi(this, 20), Ui.dpi(this, 8));
+        tabSongs = new Ui.Chip(this, cs, "Songs");
+        tabAlbums = new Ui.Chip(this, cs, "Albums");
+        tabSongs.setChecked(true);
+        tabSongs.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View x) {
+                showAlbums = false;
+                applyTab();
+            }
+        });
+        tabAlbums.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View x) {
+                showAlbums = true;
+                applyTab();
+            }
+        });
+        tabs.addView(tabSongs);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(WRAP, WRAP);
+        tlp.setMargins(Ui.dpi(this, 8), 0, 0, 0);
+        tabs.addView(tabAlbums, tlp);
+        v.addView(tabs);
+
+        // list area
+        FrameLayout area = new FrameLayout(this);
+        v.addView(area, new LinearLayout.LayoutParams(MATCH, 0, 1f));
+
+        songsList = new ListView(this);
+        songsList.setDivider(null);
+        songsList.setDividerHeight(0);
+        songsList.setSelector(new ColorDrawable(Color.TRANSPARENT));
+        songsList.setCacheColorHint(Color.TRANSPARENT);
+        songsList.setClipToPadding(false);
+        songsList.setPadding(0, 0, 0, Ui.dpi(this, 4));
+        songAdapter = new SongAdapter();
+        songsList.setAdapter(songAdapter);
+        songsList.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+            @Override
+            public void onItemClick(AdapterView<?> p, View view, int pos, long id) {
+                AudioService s = s();
+                if (s == null || pos < 0 || pos >= songs.size()) return;
+                s.playQueue(songs, pos);
+                updateMini();
+                updatePlayer();
+            }
+        });
+        area.addView(songsList, new FrameLayout.LayoutParams(MATCH, MATCH));
+
+        albumsList = new ListView(this);
+        albumsList.setDivider(null);
+        albumsList.setDividerHeight(0);
+        albumsList.setSelector(new ColorDrawable(Color.TRANSPARENT));
+        albumsList.setCacheColorHint(Color.TRANSPARENT);
+        albumsList.setClipToPadding(false);
+        albumsList.setPadding(0, 0, 0, Ui.dpi(this, 4));
+        albumAdapter = new AlbumAdapter();
+        albumsList.setAdapter(albumAdapter);
+        albumsList.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+            @Override
+            public void onItemClick(AdapterView<?> p, View view, int pos, long id) {
+                AudioService s = s();
+                if (s == null || pos < 0 || pos >= albums.size()) return;
+                Library.Album a = albums.get(pos);
+                s.playQueue(a.songs, 0);
+                updateMini();
+                updatePlayer();
+                if (s.current() != null) openPlayer(true);
+            }
+        });
+        albumsList.setVisibility(View.GONE);
+        area.addView(albumsList, new FrameLayout.LayoutParams(MATCH, MATCH));
+
+        // empty / permission state
+        emptyView = new LinearLayout(this);
+        emptyView.setOrientation(LinearLayout.VERTICAL);
+        emptyView.setGravity(Gravity.CENTER_HORIZONTAL);
+        emptyView.setPadding(Ui.dpi(this, 32), 0, Ui.dpi(this, 32), 0);
+        Ui.IconView note = new Ui.IconView(this, Icon.NOTE, cs.outline);
+        note.setGlyphPx(Ui.dpi(this, 56));
+        emptyView.addView(note, new LinearLayout.LayoutParams(Ui.dpi(this, 56), Ui.dpi(this, 56)));
+        emptyTitle = Ui.text(this, "", 18, cs.onSurface, true);
+        emptyTitle.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams etlp = new LinearLayout.LayoutParams(WRAP, WRAP);
+        etlp.topMargin = Ui.dpi(this, 14);
+        emptyView.addView(emptyTitle, etlp);
+        emptySub = Ui.text(this, "", 14, cs.onSurfaceVariant, false);
+        emptySub.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams eslp = new LinearLayout.LayoutParams(WRAP, WRAP);
+        eslp.topMargin = Ui.dpi(this, 6);
+        emptyView.addView(emptySub, eslp);
+        emptyAction = new Ui.Chip(this, cs, "Allow access");
+        LinearLayout.LayoutParams ealp = new LinearLayout.LayoutParams(WRAP, WRAP);
+        ealp.topMargin = Ui.dpi(this, 16);
+        emptyView.addView(emptyAction, ealp);
+        emptyAction.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View x) {
+                onEmptyAction();
+            }
+        });
+        emptyView.setVisibility(View.GONE);
+        area.addView(emptyView, new FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER));
+
+        // mini player
+        miniWrap = new FrameLayout(this);
+        miniWrap.setPadding(Ui.dpi(this, 10), Ui.dpi(this, 2), Ui.dpi(this, 10), Ui.dpi(this, 8));
+        miniCard = new FrameLayout(this);
+        miniCard.setBackground(Ui.round(cs.surfaceContainerHigh, Ui.dp(this, 20)));
+        Ui.clipRounded(miniCard, Ui.dp(this, 20));
+        miniCard.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View x) {
+                openPlayer(true);
+            }
+        });
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(Ui.dpi(this, 10), Ui.dpi(this, 8), Ui.dpi(this, 6), Ui.dpi(this, 8));
+        miniArt = new ImageView(this);
+        miniArt.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        Ui.clipRounded(miniArt, Ui.dp(this, 10));
+        row.addView(miniArt, new LinearLayout.LayoutParams(Ui.dpi(this, 44), Ui.dpi(this, 44)));
+        LinearLayout mt = new LinearLayout(this);
+        mt.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams mtlp = new LinearLayout.LayoutParams(0, WRAP, 1f);
+        mtlp.setMargins(Ui.dpi(this, 12), 0, Ui.dpi(this, 8), 0);
+        miniTitle = Ui.text(this, "", 15, cs.onSurface, true);
+        miniTitle.setSingleLine(true);
+        miniTitle.setEllipsize(TextUtils.TruncateAt.END);
+        miniSub = Ui.text(this, "", 12.5f, cs.onSurfaceVariant, false);
+        miniSub.setSingleLine(true);
+        miniSub.setEllipsize(TextUtils.TruncateAt.END);
+        mt.addView(miniTitle);
+        mt.addView(miniSub);
+        row.addView(mt, mtlp);
+        miniPlay = Ui.iconButton(this, Icon.PLAY, cs.onSurface, cs.ripple, 24, 40,
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View x) {
+                        AudioService s = s();
+                        if (s != null) s.togglePlay();
+                    }
+                });
+        row.addView(miniPlay);
+        miniCard.addView(row, new FrameLayout.LayoutParams(MATCH, Ui.dpi(this, 60)));
+        miniBarFill = new View(this);
+        miniBarFill.setBackgroundColor(cs.primary);
+        FrameLayout.LayoutParams bplp = new FrameLayout.LayoutParams(0, Ui.dpi(this, 2));
+        bplp.gravity = Gravity.BOTTOM | Gravity.START;
+        miniCard.addView(miniBarFill, bplp);
+        miniWrap.addView(miniCard, new FrameLayout.LayoutParams(MATCH, WRAP));
+        miniWrap.setVisibility(View.GONE);
+        v.addView(miniWrap);
+        return v;
+    }
+
+    private LinearLayout.LayoutParams ctrlLp(int wDp) {
+        return new LinearLayout.LayoutParams(Ui.dpi(this, wDp), Ui.dpi(this, wDp));
+    }
+
+    private LinearLayout buildPlayer() {
+        LinearLayout v = new LinearLayout(this);
+        v.setOrientation(LinearLayout.VERTICAL);
+        v.setBackgroundColor(cs.surface);
+
+        // top bar
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(Ui.dpi(this, 12), Ui.dpi(this, 8), Ui.dpi(this, 12), Ui.dpi(this, 4));
+        top.addView(Ui.iconButton(this, Icon.DOWN, cs.onSurface, cs.ripple, 26, 44,
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View x) {
+                        closePlayer(true);
+                    }
+                }));
+        top.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+        TextView np = Ui.label(this, "NOW PLAYING", 11, cs.onSurfaceVariant);
+        top.addView(np);
+        top.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+        top.addView(new View(this), new LinearLayout.LayoutParams(Ui.dpi(this, 44), Ui.dpi(this, 44)));
+        v.addView(top);
+
+        // art
+        artWrap = new FrameLayout(this);
+        artWrap.setPadding(Ui.dpi(this, 28), Ui.dpi(this, 8), Ui.dpi(this, 28), Ui.dpi(this, 8));
+        v.addView(artWrap, new LinearLayout.LayoutParams(MATCH, 0, 1f));
+        playerArt = new Ui.RoundedImageView(this, Ui.dp(this, 20));
+        artWrap.addView(playerArt, new FrameLayout.LayoutParams(MATCH, MATCH, Gravity.CENTER));
+        artWrap.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View vw, int l, int t, int r, int b,
+                                       int ol, int ot, int or, int ob) {
+                int availW = r - l - artWrap.getPaddingLeft() - artWrap.getPaddingRight();
+                int availH = b - t - artWrap.getPaddingTop() - artWrap.getPaddingBottom();
+                int sz = Math.max(0, Math.min(availW, availH));
+                ViewGroup.LayoutParams lp = playerArt.getLayoutParams();
+                if (lp.width != sz || lp.height != sz) {
+                    lp.width = sz;
+                    lp.height = sz;
+                    playerArt.setLayoutParams(lp);
+                }
+            }
+        });
+
+        // title / subtitle
+        pTitle = Ui.text(this, "", 22, cs.onSurface, true);
+        pTitle.setSingleLine(true);
+        pTitle.setEllipsize(TextUtils.TruncateAt.END);
+        pTitle.setGravity(Gravity.CENTER);
+        pTitle.setPadding(Ui.dpi(this, 24), Ui.dpi(this, 6), Ui.dpi(this, 24), 0);
+        v.addView(pTitle, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        pSub = Ui.text(this, "", 14.5f, cs.onSurfaceVariant, false);
+        pSub.setSingleLine(true);
+        pSub.setEllipsize(TextUtils.TruncateAt.END);
+        pSub.setGravity(Gravity.CENTER);
+        pSub.setPadding(Ui.dpi(this, 24), Ui.dpi(this, 4), Ui.dpi(this, 24), 0);
+        v.addView(pSub, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        // slider + times
+        LinearLayout sl = new LinearLayout(this);
+        sl.setOrientation(LinearLayout.VERTICAL);
+        sl.setPadding(Ui.dpi(this, 16), Ui.dpi(this, 6), Ui.dpi(this, 16), 0);
+        pSlider = new Ui.M3Slider(this, cs.primary, cs.surfaceContainerHighest, cs.primary);
+        pSlider.setOnChange(new Ui.M3Slider.OnChange() {
+            @Override
+            public void onChange(float p, boolean fromUser) {
+                if (!fromUser) return;
+                sliderDragging = true;
+                AudioService s = s();
+                if (s != null) pTime.setText(Library.fmtDuration((long) (p * s.durationMs())));
+            }
+        });
+        sl.addView(pSlider, new LinearLayout.LayoutParams(MATCH, WRAP));
+        LinearLayout times = new LinearLayout(this);
+        times.setOrientation(LinearLayout.HORIZONTAL);
+        pTime = Ui.text(this, "0:00", 12, cs.onSurfaceVariant, false);
+        pTotal = Ui.text(this, "0:00", 12, cs.onSurfaceVariant, false);
+        times.addView(pTime, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        times.addView(pTotal);
+        sl.addView(times, new LinearLayout.LayoutParams(MATCH, WRAP));
+        v.addView(sl);
+
+        // transport controls
+        LinearLayout ctrl = new LinearLayout(this);
+        ctrl.setOrientation(LinearLayout.HORIZONTAL);
+        ctrl.setGravity(Gravity.CENTER);
+        ctrl.setPadding(Ui.dpi(this, 8), Ui.dpi(this, 8), Ui.dpi(this, 8), Ui.dpi(this, 4));
+        btnShuffle = Ui.iconButton(this, Icon.SHUFFLE, cs.onSurfaceVariant, cs.ripple, 23, 46,
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View x) {
+                        AudioService s = s();
+                        if (s == null) return;
+                        s.setShuffle(!s.isShuffle());
+                        updatePlayer();
+                    }
+                });
+        ctrl.addView(btnShuffle, ctrlLp(46));
+        btnPrev = Ui.iconButton(this, Icon.PREV, cs.onSurface, cs.ripple, 30, 54,
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View x) {
+                        AudioService s = s();
+                        if (s != null) s.prev();
+                    }
+                });
+        ctrl.addView(btnPrev, ctrlLp(54));
+        btnPlay = Ui.filledIconButton(this, Icon.PLAY, cs.onPrimary, cs.primary, cs.ripple, 32, 66,
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View x) {
+                        AudioService s = s();
+                        if (s != null) s.togglePlay();
+                    }
+                });
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(Ui.dpi(this, 66), Ui.dpi(this, 66));
+        plp.setMargins(Ui.dpi(this, 14), 0, Ui.dpi(this, 14), 0);
+        ctrl.addView(btnPlay, plp);
+        btnNext = Ui.iconButton(this, Icon.NEXT, cs.onSurface, cs.ripple, 30, 54,
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View x) {
+                        AudioService s = s();
+                        if (s != null) s.next();
+                    }
+                });
+        ctrl.addView(btnNext, ctrlLp(54));
+        btnRepeat = Ui.iconButton(this, Icon.REPEAT, cs.onSurfaceVariant, cs.ripple, 23, 46,
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View x) {
+                        AudioService s = s();
+                        if (s == null) return;
+                        s.setRepeat((s.repeatMode() + 1) % 3);
+                        updatePlayer();
+                    }
+                });
+        ctrl.addView(btnRepeat, ctrlLp(46));
+        v.addView(ctrl, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        // fx chips
+        LinearLayout chips = new LinearLayout(this);
+        chips.setOrientation(LinearLayout.HORIZONTAL);
+        chips.setGravity(Gravity.CENTER);
+        chips.setPadding(0, Ui.dpi(this, 2), 0, Ui.dpi(this, 14));
+        chipCf = new Ui.Chip(this, cs, "Crossfeed");
+        chipCf.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View x) {
+                AudioService s = s();
+                if (s == null) return;
+                s.setCrossfeed(!s.crossfeed(), s.crossfeedAmount());
+                updatePlayer();
+            }
+        });
+        chips.addView(chipCf);
+        chip432 = new Ui.Chip(this, cs, "432 Hz tuning");
+        chip432.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View x) {
+                AudioService s = s();
+                if (s == null) return;
+                s.setTuning432(!s.tune432());
+                updatePlayer();
+            }
+        });
+        LinearLayout.LayoutParams c2lp = new LinearLayout.LayoutParams(WRAP, WRAP);
+        c2lp.setMargins(Ui.dpi(this, 8), 0, 0, 0);
+        chips.addView(chip432, c2lp);
+        v.addView(chips, new LinearLayout.LayoutParams(MATCH, WRAP));
+        return v;
+    }
+
+    private TextView sectionLabel(String s) {
+        TextView t = Ui.label(this, s, 12, cs.primary);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        lp.topMargin = Ui.dpi(this, 22);
+        lp.bottomMargin = Ui.dpi(this, 8);
+        t.setLayoutParams(lp);
+        return t;
+    }
+
+    private View buildSettings() {
+        ScrollView sv = new ScrollView(this);
+        sv.setBackgroundColor(cs.surface);
+        sv.setFillViewport(true);
+        LinearLayout v = new LinearLayout(this);
+        v.setOrientation(LinearLayout.VERTICAL);
+        v.setPadding(Ui.dpi(this, 24), Ui.dpi(this, 12), Ui.dpi(this, 24), Ui.dpi(this, 32));
+        sv.addView(v, new FrameLayout.LayoutParams(MATCH, WRAP));
+
+        // header
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.addView(Ui.iconButton(this, Icon.BACK, cs.onSurface, cs.ripple, 24, 44,
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View x) {
+                        closeSettings();
+                    }
+                }));
+        TextView title = Ui.text(this, "Settings", 24, cs.onSurface, true);
+        LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(WRAP, WRAP);
+        tl.leftMargin = Ui.dpi(this, 6);
+        header.addView(title, tl);
+        v.addView(header);
+
+        // --- Appearance
+        v.addView(sectionLabel("APPEARANCE"));
+        LinearLayout modes = new LinearLayout(this);
+        modes.setOrientation(LinearLayout.HORIZONTAL);
+        modeSystem = new Ui.Chip(this, cs, "System");
+        modeLight = new Ui.Chip(this, cs, "Light");
+        modeDark = new Ui.Chip(this, cs, "Dark");
+        View.OnClickListener modeClick = new View.OnClickListener() {
+            @Override
+            public void onClick(View x) {
+                int m = x == modeSystem ? 0 : (x == modeLight ? 1 : 2);
+                prefs.setThemeMode(m);
+                recreate();
+            }
+        };
+        modeSystem.setOnClickListener(modeClick);
+        modeLight.setOnClickListener(modeClick);
+        modeDark.setOnClickListener(modeClick);
+        modes.addView(modeSystem);
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(WRAP, WRAP);
+        mlp.setMargins(Ui.dpi(this, 8), 0, 0, 0);
+        modes.addView(modeLight, mlp);
+        LinearLayout.LayoutParams mlp2 = new LinearLayout.LayoutParams(WRAP, WRAP);
+        mlp2.setMargins(Ui.dpi(this, 8), 0, 0, 0);
+        modes.addView(modeDark, mlp2);
+        v.addView(modes);
+
+        // --- Theme color
+        v.addView(sectionLabel("THEME COLOR"));
+        HorizontalScrollView hs = new HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        LinearLayout colorsRow = new LinearLayout(this);
+        colorsRow.setOrientation(LinearLayout.HORIZONTAL);
+        colorsRow.setGravity(Gravity.CENTER_VERTICAL);
+        colorsRow.setPadding(0, Ui.dpi(this, 4), Ui.dpi(this, 4), Ui.dpi(this, 4));
+        wallChip = new Ui.Chip(this, cs, "Wallpaper");
+        wallChip.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View x) {
+                prefs.setThemeSeed(-1);
+                recreate();
+            }
+        });
+        colorsRow.addView(wallChip);
+        seedDots = new View[Theme.PRESET_SEEDS.length];
+        for (int i = 0; i < Theme.PRESET_SEEDS.length; i++) {
+            final int seed = Theme.PRESET_SEEDS[i];
+            View dot = new View(this);
+            dot.setContentDescription(Theme.PRESET_NAMES[i]);
+            dot.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View x) {
+                    prefs.setThemeSeed(seed);
+                    recreate();
+                }
+            });
+            int sz = Ui.dpi(this, 32);
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(sz, sz);
+            dlp.setMargins(Ui.dpi(this, 12), 0, 0, 0);
+            colorsRow.addView(dot, dlp);
+            seedDots[i] = dot;
+        }
+        hs.addView(colorsRow, new FrameLayout.LayoutParams(WRAP, WRAP));
+        v.addView(hs);
+
+        // --- Sound
+        v.addView(sectionLabel("SOUND"));
+
+        LinearLayout cfRow = new LinearLayout(this);
+        cfRow.setOrientation(LinearLayout.HORIZONTAL);
+        cfRow.setGravity(Gravity.CENTER_VERTICAL);
+        cfRow.setPadding(0, Ui.dpi(this, 10), 0, Ui.dpi(this, 2));
+        LinearLayout cfText = new LinearLayout(this);
+        cfText.setOrientation(LinearLayout.VERTICAL);
+        cfText.addView(Ui.text(this, "Crossfeed", 16, cs.onSurface, true));
+        cfText.addView(Ui.text(this,
+                "Blends left and right channels for a speaker-like image over headphones.",
+                12.5f, cs.onSurfaceVariant, false));
+        LinearLayout.LayoutParams cflp = new LinearLayout.LayoutParams(0, WRAP, 1f);
+        cflp.rightMargin = Ui.dpi(this, 12);
+        cfRow.addView(cfText, cflp);
+        swCf = new Ui.M3Switch(this, cs);
+        swCf.setOnChecked(new Ui.M3Switch.OnChecked() {
+            @Override
+            public void onChecked(boolean checked) {
+                prefs.setCrossfeed(checked);
+                AudioService s = s();
+                if (s != null) s.setCrossfeed(checked, prefs.crossfeedAmount());
+            }
+        });
+        cfRow.addView(swCf);
+        v.addView(cfRow);
+
+        LinearLayout cfAmt = new LinearLayout(this);
+        cfAmt.setOrientation(LinearLayout.VERTICAL);
+        cfSlider = new Ui.M3Slider(this, cs.primary, cs.surfaceContainerHighest, cs.primary);
+        cfSlider.setOnChange(new Ui.M3Slider.OnChange() {
+            @Override
+            public void onChange(float p, boolean fromUser) {
+                if (!fromUser) return;
+                int amt = Math.round(p * 100f);
+                cfValue.setText(amt + "%");
+                prefs.setCrossfeedAmount(amt);
+                AudioService s = s();
+                if (s != null && s.crossfeed()) s.setCrossfeed(true, amt);
+            }
+        });
+        cfAmt.addView(cfSlider, new LinearLayout.LayoutParams(MATCH, WRAP));
+        cfValue = Ui.text(this, "50%", 12, cs.onSurfaceVariant, false);
+        cfValue.setGravity(Gravity.END);
+        cfAmt.addView(cfValue, new LinearLayout.LayoutParams(MATCH, WRAP));
+        v.addView(cfAmt);
+
+        LinearLayout tRow = new LinearLayout(this);
+        tRow.setOrientation(LinearLayout.HORIZONTAL);
+        tRow.setGravity(Gravity.CENTER_VERTICAL);
+        tRow.setPadding(0, Ui.dpi(this, 14), 0, 0);
+        LinearLayout tText = new LinearLayout(this);
+        tText.setOrientation(LinearLayout.VERTICAL);
+        tText.addView(Ui.text(this, "432 Hz tuning", 16, cs.onSurface, true));
+        tText.addView(Ui.text(this,
+                "Retunes A4 from 440 Hz to 432 Hz — 0.32 semitone lower, about 1.8% slower.",
+                12.5f, cs.onSurfaceVariant, false));
+        LinearLayout.LayoutParams trlp = new LinearLayout.LayoutParams(0, WRAP, 1f);
+        trlp.rightMargin = Ui.dpi(this, 12);
+        tRow.addView(tText, trlp);
+        sw432 = new Ui.M3Switch(this, cs);
+        sw432.setOnChecked(new Ui.M3Switch.OnChecked() {
+            @Override
+            public void onChecked(boolean checked) {
+                prefs.setTune432(checked);
+                AudioService s = s();
+                if (s != null) s.setTuning432(checked);
+            }
+        });
+        tRow.addView(sw432);
+        v.addView(tRow);
+
+        // --- About
+        v.addView(sectionLabel("ABOUT"));
+        v.addView(Ui.text(this, "PowerAux 1.0", 16, cs.onSurface, true));
+        TextView ab = Ui.text(this,
+                "Local music player · Material 3 · Crossfeed and 432 Hz tuning in the DSP path.",
+                13, cs.onSurfaceVariant, false);
+        LinearLayout.LayoutParams ablp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        ablp.topMargin = Ui.dpi(this, 4);
+        ab.setLayoutParams(ablp);
+        v.addView(ab);
+
+        return sv;
+    }
+
+    // ------------------------------------------------------------------
+    // navigation
+    // ------------------------------------------------------------------
+
+    private void applyTab() {
+        songsList.setVisibility(showAlbums ? View.GONE : View.VISIBLE);
+        albumsList.setVisibility(showAlbums ? View.VISIBLE : View.GONE);
+        tabSongs.setChecked(!showAlbums);
+        tabAlbums.setChecked(showAlbums);
+        updateEmpty();
+    }
+
+    private void openSettings(boolean animate) {
+        settingsOpen = true;
+        refreshSettingsState();
+        settingsView.setVisibility(View.VISIBLE);
+        if (animate) {
+            settingsView.setAlpha(0f);
+            settingsView.animate().alpha(1f).setDuration(160).start();
+        } else {
+            settingsView.setAlpha(1f);
+        }
+    }
+
+    private void closeSettings() {
+        settingsOpen = false;
+        settingsView.setVisibility(View.GONE);
+    }
+
+    private void refreshSettingsState() {
+        int m = prefs.themeMode();
+        modeSystem.setChecked(m == 0);
+        modeLight.setChecked(m == 1);
+        modeDark.setChecked(m == 2);
+        int seed = prefs.themeSeed();
+        wallChip.setChecked(seed == -1);
+        for (int i = 0; i < seedDots.length; i++) {
+            boolean sel = seed == Theme.PRESET_SEEDS[i];
+            GradientDrawable g = new GradientDrawable();
+            g.setShape(GradientDrawable.OVAL);
+            g.setColor(Theme.PRESET_SEEDS[i]);
+            if (sel) g.setStroke(Ui.dpi(this, 3), cs.onSurface);
+            seedDots[i].setBackground(g);
+            seedDots[i].setSelected(sel);
+        }
+        swCf.setChecked(prefs.crossfeed());
+        sw432.setChecked(prefs.tune432());
+        int amt = prefs.crossfeedAmount();
+        cfSlider.setProgress(amt / 100f);
+        cfValue.setText(amt + "%");
+    }
+
+    private void openPlayer(boolean animate) {
+        if (playerOpen) return;
+        AudioService s = s();
+        if (s == null || s.current() == null) return;
+        restorePlayer = false;
+        playerOpen = true;
+        updatePlayer();
+        playerView.setVisibility(View.VISIBLE);
+        if (animate) {
+            int h = playerView.getHeight() > 0 ? playerView.getHeight() : Ui.dpi(this, 640);
+            playerView.setTranslationY(h);
+            playerView.animate().translationY(0f).setDuration(240)
+                    .setInterpolator(new DecelerateInterpolator()).start();
+        } else {
+            playerView.setTranslationY(0f);
+        }
+    }
+
+    private void closePlayer(boolean animate) {
+        if (!playerOpen) return;
+        restorePlayer = false;
+        playerOpen = false;
+        sliderDragging = false;
+        if (animate) {
+            int h = playerView.getHeight() > 0 ? playerView.getHeight() : Ui.dpi(this, 640);
+            playerView.animate().translationY(h).setDuration(200)
+                    .setInterpolator(new AccelerateInterpolator())
+                    .setListener(new AnimatorListenerAdapter() {
+                        @Override
+                        public void onAnimationEnd(Animator a) {
+                            if (!playerOpen) {
+                                playerView.setVisibility(View.GONE);
+                                playerView.animate().setListener(null);
+                            }
+                        }
+                    }).start();
+        } else {
+            playerView.setTranslationY(0f);
+            playerView.setVisibility(View.GONE);
+        }
+    }
+
+    private void tryRestorePlayer() {
+        if (!restorePlayer) return;
+        AudioService s = s();
+        if (s != null && s.current() != null) openPlayer(false);
+    }
+
+    // ------------------------------------------------------------------
+    // service plumbing
+    // ------------------------------------------------------------------
+
+    private AudioService s() {
+        if (svc == null) {
+            svc = AudioService.get();
+            if (svc != null && resumed) svc.setListener(this);
+        }
+        return svc;
+    }
+
+    private final Runnable bindRetry = new Runnable() {
+        @Override
+        public void run() {
+            if (!resumed) return;
+            svc = AudioService.get();
+            if (svc != null) {
+                svc.setListener(MainActivity.this);
+                updateMini();
+                updatePlayer();
+                tryRestorePlayer();
+            } else {
+                ui.postDelayed(this, 150);
+            }
+        }
+    };
+
+    private final Runnable tick = new Runnable() {
+        @Override
+        public void run() {
+            AudioService s = s();
+            if (s != null) {
+                long d = s.durationMs();
+                if (sliderDragging) {
+                    if (playerOpen) pTime.setText(Library.fmtDuration((long) (pSlider.getProgress() * d)));
+                    if (!pSlider.isDragging()) {
+                        sliderDragging = false;
+                        s.seekTo((long) (pSlider.getProgress() * d));
+                    }
+                } else if (playerOpen && d > 0) {
+                    pSlider.setProgress((float) (s.positionMs() / (double) d));
+                    pTime.setText(Library.fmtDuration(s.positionMs()));
+                }
+                if (miniWrap.getVisibility() == View.VISIBLE) updateMiniProgress(s);
+            }
+            ui.postDelayed(this, 250);
+        }
+    };
+
+    private void updateMini() {
+        AudioService s = s();
+        Library.Song t = s == null ? null : s.current();
+        if (t == null) {
+            miniWrap.setVisibility(View.GONE);
+            return;
+        }
+        miniWrap.setVisibility(View.VISIBLE);
+        miniTitle.setText(t.title);
+        miniSub.setText(t.displayArtist() + " · " + t.displayAlbum());
+        miniPlay.setKind(s.isPlaying() ? Icon.PAUSE : Icon.PLAY);
+        ArtLoader.bind(miniArt, "a" + t.albumId, t, Ui.dpi(this, 44), phMini);
+        updateMiniProgress(s);
+    }
+
+    private void updateMiniProgress(AudioService s) {
+        int w = miniCard.getWidth();
+        long d = s.durationMs();
+        if (w <= 0 || d <= 0) return;
+        float p = Math.max(0f, Math.min(1f, (float) (s.positionMs() / (double) d)));
+        int nw = Math.round(w * p);
+        ViewGroup.LayoutParams lp = miniBarFill.getLayoutParams();
+        if (lp.width != nw) {
+            lp.width = nw;
+            miniBarFill.setLayoutParams(lp);
+        }
+    }
+
+    private void updatePlayer() {
+        AudioService s = s();
+        Library.Song t = s == null ? null : s.current();
+        if (t == null) {
+            if (playerOpen) closePlayer(false);
+            return;
+        }
+        pTitle.setText(t.title);
+        pSub.setText(t.displayArtist() + " · " + t.displayAlbum());
+        ArtLoader.bind(playerArt, "a" + t.albumId, t, Ui.dpi(this, 300), phBig);
+        btnPlay.setKind(s.isPlaying() ? Icon.PAUSE : Icon.PLAY);
+        btnShuffle.setColor(s.isShuffle() ? cs.primary : cs.onSurfaceVariant);
+        int rep = s.repeatMode();
+        btnRepeat.setKind(rep == 2 ? Icon.REPEAT_ONE : Icon.REPEAT);
+        btnRepeat.setColor(rep == 0 ? cs.onSurfaceVariant : cs.primary);
+        chipCf.setChecked(s.crossfeed());
+        chip432.setChecked(s.tune432());
+        long d = s.durationMs() > 0 ? s.durationMs() : t.durationMs;
+        pTotal.setText(Library.fmtDuration(d));
+        if (!sliderDragging && d > 0) {
+            pSlider.setProgress((float) (s.positionMs() / (double) d));
+        }
+        if (!sliderDragging) pTime.setText(Library.fmtDuration(s.positionMs()));
+    }
+
+    // ------------------------------------------------------------------
+    // permissions + library
+    // ------------------------------------------------------------------
+
+    private boolean hasPermission() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            return checkSelfPermission(Manifest.permission.READ_MEDIA_AUDIO)
+                    == PackageManager.PERMISSION_GRANTED;
+        }
+        return checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean canRequestAgain() {
+        if (!prefs.permAsked()) return true;
+        String p = Build.VERSION.SDK_INT >= 33
+                ? Manifest.permission.READ_MEDIA_AUDIO : Manifest.permission.READ_EXTERNAL_STORAGE;
+        return shouldShowRequestPermissionRationale(p);
+    }
+
+    private void requestMediaPermission() {
+        prefs.setPermAsked(true);
+        if (Build.VERSION.SDK_INT >= 33) {
+            requestPermissions(new String[]{
+                    Manifest.permission.READ_MEDIA_AUDIO,
+                    Manifest.permission.POST_NOTIFICATIONS
+            }, REQ_PERM);
+        } else {
+            requestPermissions(new String[]{
+                    Manifest.permission.READ_EXTERNAL_STORAGE
+            }, REQ_PERM);
+        }
+    }
+
+    private void openAppSettings() {
+        try {
+            Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + getPackageName()));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void onEmptyAction() {
+        if (hasPermission()) return;
+        if (canRequestAgain()) requestMediaPermission();
+        else openAppSettings();
+    }
+
+    private void showNeedPermission() {
+        showEmpty("Music access needed",
+                "PowerAux reads your local audio library to play it.",
+                canRequestAgain() ? "Allow access" : "Open settings");
+    }
+
+    private void showEmpty(String title, String sub, String actionLabel) {
+        emptyTitle.setText(title);
+        emptySub.setText(sub);
+        if (actionLabel != null) {
+            emptyAction.setVisibility(View.VISIBLE);
+            emptyAction.setText(actionLabel);
+            emptyAction.setChecked(false);
+        } else {
+            emptyAction.setVisibility(View.GONE);
+        }
+        emptyView.setVisibility(View.VISIBLE);
+    }
+
+    private void updateEmpty() {
+        if (!hasPermission()) {
+            showNeedPermission();
+            return;
+        }
+        if (!scanned) {
+            emptyView.setVisibility(View.GONE);
+            return;
+        }
+        if (songs.isEmpty()) {
+            showEmpty("No music found",
+                    "Add some songs to your device, then reopen PowerAux.", null);
+            return;
+        }
+        emptyView.setVisibility(View.GONE);
+    }
+
+    private void scanLibrary() {
+        bg.execute(new Runnable() {
+            @Override
+            public void run() {
+                final List<Library.Song> list = Library.scan(getApplicationContext());
+                final List<Library.Album> al = Library.albums(list);
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        songs.clear();
+                        songs.addAll(list);
+                        albums.clear();
+                        albums.addAll(al);
+                        scanned = true;
+                        songAdapter.notifyDataSetChanged();
+                        albumAdapter.notifyDataSetChanged();
+                        updateEmpty();
+                    }
+                });
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------
+    // adapters
+    // ------------------------------------------------------------------
+
+    private final class Row extends LinearLayout {
+        final ImageView art;
+        final TextView title;
+        final TextView sub;
+        final TextView dur;
+
+        Row(boolean withDuration) {
+            super(MainActivity.this);
+            setOrientation(HORIZONTAL);
+            setGravity(Gravity.CENTER_VERTICAL);
+            setPadding(Ui.dpi(MainActivity.this, 16), Ui.dpi(MainActivity.this, 8),
+                    Ui.dpi(MainActivity.this, 20), Ui.dpi(MainActivity.this, 8));
+            setBackgroundColor(Color.TRANSPARENT);
+            art = new ImageView(MainActivity.this);
+            art.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            Ui.clipRounded(art, Ui.dp(MainActivity.this, 9));
+            addView(art, new LinearLayout.LayoutParams(
+                    Ui.dpi(MainActivity.this, 48), Ui.dpi(MainActivity.this, 48)));
+            LinearLayout texts = new LinearLayout(MainActivity.this);
+            texts.setOrientation(VERTICAL);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, WRAP, 1f);
+            tlp.setMargins(Ui.dpi(MainActivity.this, 14), 0, Ui.dpi(MainActivity.this, 10), 0);
+            title = Ui.text(MainActivity.this, "", 15, cs.onSurface, true);
+            title.setSingleLine(true);
+            title.setEllipsize(TextUtils.TruncateAt.END);
+            sub = Ui.text(MainActivity.this, "", 12.5f, cs.onSurfaceVariant, false);
+            sub.setSingleLine(true);
+            sub.setEllipsize(TextUtils.TruncateAt.END);
+            texts.addView(title);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(WRAP, WRAP);
+            slp.topMargin = Ui.dpi(MainActivity.this, 2);
+            texts.addView(sub, slp);
+            addView(texts, tlp);
+            dur = Ui.text(MainActivity.this, "", 12, cs.onSurfaceVariant, false);
+            dur.setVisibility(withDuration ? VISIBLE : GONE);
+            addView(dur);
+        }
+    }
+
+    private final class SongAdapter extends BaseAdapter {
+        @Override
+        public int getCount() {
+            return songs.size();
+        }
+
+        @Override
+        public Object getItem(int p) {
+            return songs.get(p);
+        }
+
+        @Override
+        public long getItemId(int p) {
+            return songs.get(p).id;
+        }
+
+        @Override
+        public View getView(int pos, View cv, ViewGroup parent) {
+            Row r;
+            if (cv instanceof Row) {
+                r = (Row) cv;
+            } else {
+                r = new Row(true);
+            }
+            Library.Song s = songs.get(pos);
+            AudioService svc = MainActivity.this.s();
+            Library.Song cur = svc == null ? null : svc.current();
+            boolean isCur = cur != null && cur.id == s.id;
+            int main = isCur ? cs.primary : cs.onSurface;
+            int dim = isCur ? cs.primary : cs.onSurfaceVariant;
+            r.title.setText(s.title);
+            r.title.setTextColor(main);
+            r.sub.setText(s.displayArtist() + " · " + s.displayAlbum());
+            r.sub.setTextColor(dim);
+            r.dur.setText(Library.fmtDuration(s.durationMs));
+            r.dur.setTextColor(dim);
+            ArtLoader.bind(r.art, "a" + s.albumId, s, Ui.dpi(MainActivity.this, 48), phList);
+            return r;
+        }
+    }
+
+    private final class AlbumAdapter extends BaseAdapter {
+        @Override
+        public int getCount() {
+            return albums.size();
+        }
+
+        @Override
+        public Object getItem(int p) {
+            return albums.get(p);
+        }
+
+        @Override
+        public long getItemId(int p) {
+            return albums.get(p).id;
+        }
+
+        @Override
+        public View getView(int pos, View cv, ViewGroup parent) {
+            Row r;
+            if (cv instanceof Row) {
+                r = (Row) cv;
+            } else {
+                r = new Row(false);
+            }
+            Library.Album a = albums.get(pos);
+            r.title.setText(a.name);
+            r.title.setTextColor(cs.onSurface);
+            r.sub.setText(a.artist + " · " + a.songs.size() + (a.songs.size() == 1 ? " song" : " songs"));
+            r.sub.setTextColor(cs.onSurfaceVariant);
+            if (!a.songs.isEmpty()) {
+                ArtLoader.bind(r.art, "a" + a.id, a.songs.get(0),
+                        Ui.dpi(MainActivity.this, 48), phList);
+            }
+            return r;
+        }
+    }
+}

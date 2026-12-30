@@ -1,0 +1,10 @@
+# QA screenshots (full series, kept locally)
+/shots/
+
+# keystores / signing material
+*.keystore
+*.jks
+
+# local build scratch
+/pa-build/
+/local.properties
