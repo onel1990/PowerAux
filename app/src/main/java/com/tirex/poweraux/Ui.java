@@ -1,5 +1,6 @@
 package com.tirex.poweraux;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Canvas;
@@ -7,21 +8,22 @@ import android.graphics.Color;
 import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.RectF;
+import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.graphics.drawable.ShapeDrawable;
 import android.graphics.drawable.shapes.OvalShape;
-import android.graphics.drawable.shapes.RoundRectShape;
-import android.graphics.RectF;
-import android.graphics.Typeface;
 import android.util.TypedValue;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewOutlineProvider;
+import android.view.animation.PathInterpolator;
 import android.widget.ImageView;
 import android.widget.TextView;
 
-/** Material 3 flavoured widgets built on plain framework views. */
+/** Liquid Glass widgets built on plain framework views. */
 public final class Ui {
 
     private Ui() {}
@@ -45,6 +47,11 @@ public final class Ui {
         int gg = (int) (Color.green(a) + (Color.green(b) - Color.green(a)) * t);
         int bb = (int) (Color.blue(a) + (Color.blue(b) - Color.blue(a)) * t);
         return Color.argb(aa, rr, gg, bb);
+    }
+
+    /** iOS-style settle curve (fast start, long soft landing). */
+    public static android.view.animation.Interpolator springCurve() {
+        return new PathInterpolator(0.22f, 1f, 0.36f, 1f);
     }
 
     public static GradientDrawable round(int fill, float radiusPx) {
@@ -84,8 +91,9 @@ public final class Ui {
     }
 
     public static TextView label(Context c, String s, float sizeSp, int color) {
-        TextView t = text(c, s, sizeSp, color, false);
-        t.setLetterSpacing(0.08f);
+        TextView t = text(c, s, sizeSp, color, true);
+        t.setLetterSpacing(0.10f);
+        t.setAllCaps(true);
         return t;
     }
 
@@ -98,6 +106,25 @@ public final class Ui {
             }
         });
         v.setClipToOutline(true);
+    }
+
+    /** Gives a view a rounded outline + elevation so the platform casts its soft shadow. */
+    public static void lift(View v, Context c, float radiusDp, float elevDp) {
+        final float r = radiusDp < 0 ? dp(c, 999) : dp(c, radiusDp);
+        v.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), r);
+            }
+        });
+        v.setElevation(dp(c, elevDp));
+    }
+
+    /** Glass card container (radius in dp). */
+    public static View card(Context c, Theme.Scheme cs, float radiusDp) {
+        View v = new View(c);
+        v.setBackground(Glass.surface(c, cs, radiusDp));
+        return v;
     }
 
     // ------------------------------------------------------------------
@@ -128,11 +155,21 @@ public final class Ui {
         }
     }
 
+    /** Glass circle icon button (the Liquid Glass toolbar button). */
     public static IconView iconButton(Context c, final int kind, int color, int rippleColor,
+                                      int glyphDp, int touchDp, View.OnClickListener click) {
+        return iconButton(c, null, kind, color, rippleColor, glyphDp, touchDp, click);
+    }
+
+    public static IconView iconButton(Context c, Theme.Scheme cs, final int kind, int color, int rippleColor,
                                       int glyphDp, int touchDp, View.OnClickListener click) {
         final IconView v = new IconView(c, kind, color);
         v.setGlyphPx(dpi(c, glyphDp));
-        v.setBackground(rippleCircle(rippleColor));
+        if (cs != null) {
+            v.setBackground(Glass.clickable(c, cs, Glass.CAPSULE, rippleColor));
+        } else {
+            v.setBackground(rippleCircle(rippleColor));
+        }
         v.setClickable(true);
         v.setFocusable(true);
         if (click != null) v.setOnClickListener(click);
@@ -140,14 +177,25 @@ public final class Ui {
         return v;
     }
 
+    /** Prominent glass circle button — accent-tinted capsule (play / pause). */
     public static IconView filledIconButton(Context c, int kind, int iconColor, int bgColor, int rippleColor,
                                             int glyphDp, int sizeDp, View.OnClickListener click) {
+        return filledIconButton(c, null, kind, iconColor, bgColor, rippleColor, glyphDp, sizeDp, click);
+    }
+
+    public static IconView filledIconButton(Context c, Theme.Scheme cs, int kind, int iconColor, int bgColor,
+                                            int rippleColor, int glyphDp, int sizeDp, View.OnClickListener click) {
         IconView v = new IconView(c, kind, iconColor);
         v.setGlyphPx(dpi(c, glyphDp));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setShape(GradientDrawable.OVAL);
-        bg.setColor(bgColor);
-        v.setBackground(new RippleDrawable(ColorStateList.valueOf(rippleColor), bg, new ShapeDrawable(new OvalShape())));
+        if (cs != null) {
+            v.setBackground(Glass.clickable(c, cs, Glass.CAPSULE, cs.glassTint, cs.dark ? 0.60f : 0.30f, rippleColor));
+            // stronger rim on prominent glass
+        } else {
+            GradientDrawable bg = new GradientDrawable();
+            bg.setShape(GradientDrawable.OVAL);
+            bg.setColor(bgColor);
+            v.setBackground(new RippleDrawable(ColorStateList.valueOf(rippleColor), bg, new ShapeDrawable(new OvalShape())));
+        }
         v.setClickable(true);
         v.setFocusable(true);
         if (click != null) v.setOnClickListener(click);
@@ -156,7 +204,7 @@ public final class Ui {
     }
 
     // ------------------------------------------------------------------
-    // M3Slider
+    // Glass slider (thick capsule track, white capsule thumb)
     // ------------------------------------------------------------------
 
     public static class M3Slider extends View {
@@ -170,13 +218,14 @@ public final class Ui {
         private float pad;
         private OnChange onChange;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint soft = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rect = new RectF();
 
         public M3Slider(Context c, int activeColor, int inactiveColor, int thumbColor) {
             super(c);
             this.activeColor = activeColor;
             this.inactiveColor = inactiveColor;
             this.thumbColor = thumbColor;
-            this.pad = dp(c, 13);
             setClickable(true);
         }
 
@@ -201,35 +250,53 @@ public final class Ui {
         @Override
         protected void onMeasure(int wSpec, int hSpec) {
             int w = MeasureSpec.getSize(wSpec);
-            int h = resolveSize(dpi(getContext(), 40), hSpec);
+            int h = resolveSize(dpi(getContext(), 44), hSpec);
             setMeasuredDimension(w, h);
         }
 
         @Override
         protected void onDraw(Canvas canvas) {
+            Context c = getContext();
             float cy = getHeight() / 2f;
+            float thumbW = dp(c, dragging ? 30 : 26);
+            float thumbH = dp(c, dragging ? 16 : 14);
+            pad = thumbW / 2f + dp(c, 2);
             float x0 = pad;
             float x1 = getWidth() - pad;
             if (x1 <= x0) return;
             float w = x1 - x0;
-            float th = dp(getContext(), 4);
+            float th = dp(c, 8);
             float ty = cy - th / 2f;
 
+            // inactive track
             paint.setColor(inactiveColor);
-            canvas.drawRoundRect(new RectF(x0, ty, x1, ty + th), th / 2f, th / 2f, paint);
-            paint.setColor(activeColor);
-            canvas.drawRoundRect(new RectF(x0, ty, x0 + w * progress, ty + th), th / 2f, th / 2f, paint);
+            rect.set(x0, ty, x1, ty + th);
+            canvas.drawRoundRect(rect, th / 2f, th / 2f, paint);
 
+            // active track
+            paint.setColor(activeColor);
+            rect.set(x0, ty, Math.max(x0 + th, x0 + w * progress), ty + th);
+            canvas.drawRoundRect(rect, th / 2f, th / 2f, paint);
+
+            // thumb shadow + capsule thumb
             float tx = x0 + w * progress;
-            float r = dp(getContext(), dragging ? 10.5f : 8.5f);
+            int base = Color.alpha(thumbColor);
+            for (int i = 3; i >= 1; i--) {
+                float grow = dp(c, 1.2f) * i;
+                soft.setColor((thumbColor & 0x00FFFFFF) | (((int) (base * 0.10f)) << 24));
+                rect.set(tx - thumbW / 2f - grow, cy - thumbH / 2f + dp(c, i * 0.5f),
+                        tx + thumbW / 2f + grow, cy + thumbH / 2f + dp(c, i * 0.5f) + grow);
+                canvas.drawRoundRect(rect, (thumbH + grow * 2) / 2f, (thumbH + grow * 2) / 2f, soft);
+            }
             paint.setColor(thumbColor);
-            canvas.drawCircle(tx, cy, r, paint);
+            rect.set(tx - thumbW / 2f, cy - thumbH / 2f, tx + thumbW / 2f, cy + thumbH / 2f);
+            canvas.drawRoundRect(rect, thumbH / 2f, thumbH / 2f, paint);
         }
 
         private void update(float x) {
-            float x0 = pad;
-            float x1 = getWidth() - pad;
-            float p = (x - x0) / (x1 - x0);
+            float x0 = pad > 0 ? pad : getWidth() * 0.07f;
+            float x1 = getWidth() - x0;
+            float p = (x - x0) / Math.max(1f, x1 - x0);
             progress = Math.max(0f, Math.min(1f, p));
             invalidate();
             if (onChange != null) onChange.onChange(progress, true);
@@ -263,7 +330,7 @@ public final class Ui {
     }
 
     // ------------------------------------------------------------------
-    // M3Switch
+    // Glass switch (iOS 26 toggle: green capsule track, white thumb)
     // ------------------------------------------------------------------
 
     public static class M3Switch extends View {
@@ -274,16 +341,20 @@ public final class Ui {
         private boolean checked;
         private float anim;
         private OnChecked listener;
-        private int onTrack, onThumb, offTrack, offBorder, offThumb, rippleColor;
+        private Theme.Scheme cs;
+        private int onTrack, offTrack, thumbColor;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint soft = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rect = new RectF();
 
         public M3Switch(Context c, Theme.Scheme cs) {
             super(c);
             applyColors(cs);
             setClickable(true);
-            setBackground(rippleCircle(cs.ripple));
             setOnClickListener(new OnClickListener() {
                 @Override
                 public void onClick(View v) {
+                    if (!isEnabled()) return;
                     checked = !checked;
                     animateTo(checked ? 1f : 0f);
                     if (listener != null) listener.onChecked(checked);
@@ -292,15 +363,10 @@ public final class Ui {
         }
 
         public void applyColors(Theme.Scheme cs) {
-            onTrack = cs.primary;
-            onThumb = cs.onPrimary;
-            offTrack = cs.surfaceContainerHighest;
-            offBorder = cs.outline;
-            offThumb = cs.outline;
-            rippleColor = cs.ripple;
-            if (getBackground() instanceof RippleDrawable) {
-                setBackground(rippleCircle(rippleColor));
-            }
+            this.cs = cs;
+            onTrack = cs.switchOn;
+            offTrack = cs.dark ? 0x40FFFFFF : 0x24000000;
+            thumbColor = cs.glassThumb;
             invalidate();
         }
 
@@ -315,11 +381,12 @@ public final class Ui {
         public boolean isChecked() { return checked; }
 
         private void animateTo(float target) {
-            android.animation.ValueAnimator va = android.animation.ValueAnimator.ofFloat(anim, target);
-            va.setDuration(140);
-            va.addUpdateListener(new android.animation.ValueAnimator.AnimatorUpdateListener() {
+            ValueAnimator va = ValueAnimator.ofFloat(anim, target);
+            va.setDuration(200);
+            va.setInterpolator(springCurve());
+            va.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
                 @Override
-                public void onAnimationUpdate(android.animation.ValueAnimator a) {
+                public void onAnimationUpdate(ValueAnimator a) {
                     anim = (Float) a.getAnimatedValue();
                     invalidate();
                 }
@@ -334,54 +401,199 @@ public final class Ui {
 
         @Override
         protected void onDraw(Canvas canvas) {
+            Context c = getContext();
             float w = getWidth(), h = getHeight();
             float t = anim;
             float radius = h / 2f;
-            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-            p.setColor(lerpColor(offTrack, onTrack, t));
-            canvas.drawRoundRect(new RectF(0, 0, w, h), radius, radius, p);
-            if (t < 0.999f) {
-                p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth(dp(getContext(), 2));
-                p.setColor(lerpColor(offBorder, Color.TRANSPARENT, t));
-                canvas.drawRoundRect(new RectF(dp(getContext(), 1), dp(getContext(), 1), w - dp(getContext(), 1), h - dp(getContext(), 1)), radius - dp(getContext(), 1), radius - dp(getContext(), 1), p);
-                p.setStyle(Paint.Style.FILL);
+
+            // track
+            paint.setColor(lerpColor(offTrack, onTrack, t));
+            rect.set(0, 0, w, h);
+            canvas.drawRoundRect(rect, radius, radius, paint);
+            // rim
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(Math.max(1f, dp(c, 1)));
+            paint.setColor(lerpColor(cs == null ? 0x33FFFFFF : cs.glassRimBottom, Color.TRANSPARENT, t));
+            rect.set(dp(c, 0.5f), dp(c, 0.5f), w - dp(c, 0.5f), h - dp(c, 0.5f));
+            canvas.drawRoundRect(rect, radius - dp(c, 0.5f), radius - dp(c, 0.5f), paint);
+            paint.setStyle(Paint.Style.FILL);
+
+            // thumb shadow
+            float r = dp(c, 13) + dp(c, 1) * t;
+            float cx = dp(c, 16) + (w - dp(c, 32)) * t;
+            float cy = h / 2f;
+            for (int i = 3; i >= 1; i--) {
+                soft.setColor(((int) (255 * 0.09f)) << 24);
+                canvas.drawCircle(cx, cy + dp(c, i * 0.7f), r + dp(c, i * 0.55f), soft);
             }
-            float cx = dp(getContext(), 16) + (w - dp(getContext(), 32)) * t;
-            float r = dp(getContext(), 8) + dp(getContext(), 4) * t;
-            p.setColor(lerpColor(offThumb, onThumb, t));
-            canvas.drawCircle(cx, h / 2f, r, p);
+            paint.setColor(thumbColor);
+            canvas.drawCircle(cx, cy, r, paint);
+            // subtle top sheen on thumb
+            paint.setColor(0x33FFFFFF);
+            rect.set(cx - r * 0.62f, cy - r * 0.82f, cx + r * 0.62f, cy - r * 0.18f);
+            canvas.drawRoundRect(rect, r * 0.5f, r * 0.5f, paint);
         }
     }
 
     // ------------------------------------------------------------------
-    // Chip (M3 filter chip look, toggleable)
+    // Segmented control (Liquid Glass: capsule track + white selected pill)
+    // ------------------------------------------------------------------
+
+    public static class Segmented extends View {
+        public interface OnSelect {
+            void onSelect(int index);
+        }
+
+        private final String[] labels;
+        private final Theme.Scheme cs;
+        private final Paint trackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint pillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint pillSoft = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rect = new RectF();
+        private final float density;
+        private int selected;
+        private float pillPos;
+        private OnSelect onSelect;
+
+        public Segmented(Context c, Theme.Scheme cs, String[] labels) {
+            super(c);
+            this.cs = cs;
+            this.labels = labels;
+            this.density = c.getResources().getDisplayMetrics().density;
+            this.textPaint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            this.textPaint.setTextAlign(Paint.Align.CENTER);
+            setBackground(Glass.surface(c, cs, Glass.CAPSULE));
+            lift(this, c, Glass.CAPSULE, 3f);
+            setClickable(true);
+            setContentDescription(java.util.Arrays.toString(labels));
+        }
+
+        public void setOnSelect(OnSelect l) { onSelect = l; }
+
+        public int getSelected() { return selected; }
+
+        public void setSelected(int index) {
+            setSelected(index, false);
+        }
+
+        public void setSelected(int index, boolean animate) {
+            if (index < 0 || index >= labels.length || index == selected) return;
+            float from = pillPos;
+            selected = index;
+            if (!animate) {
+                pillPos = index;
+                invalidate();
+                return;
+            }
+            ValueAnimator va = ValueAnimator.ofFloat(from, index);
+            va.setDuration(240);
+            va.setInterpolator(springCurve());
+            va.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+                @Override
+                public void onAnimationUpdate(ValueAnimator a) {
+                    pillPos = (Float) a.getAnimatedValue();
+                    invalidate();
+                }
+            });
+            va.start();
+        }
+
+        @Override
+        protected void onMeasure(int wSpec, int hSpec) {
+            int w = MeasureSpec.getSize(wSpec);
+            int h = resolveSize(dpi(getContext(), 44), hSpec);
+            setMeasuredDimension(w, h);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            int n = labels.length;
+            if (n == 0) return;
+            float w = getWidth(), h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            float inset = dp(getContext(), 16);
+            float insetY = dp(getContext(), 4);
+            float cellW = (w - inset * 2) / n;
+
+            // pill
+            float left = inset + cellW * pillPos;
+            float right = left + cellW;
+            float top = insetY, bottom = h - insetY;
+            float rad = (bottom - top) / 2f;
+
+            for (int i = 3; i >= 1; i--) {
+                float grow = dp(getContext(), 1.1f) * i;
+                pillSoft.setColor((cs.glassShadow & 0x00FFFFFF) | ((int) (Color.alpha(cs.glassShadow) * 0.35f) << 24));
+                rect.set(left - grow * 0.4f, top + dp(getContext(), i * 0.6f) - grow * 0.3f,
+                        right + grow * 0.4f, bottom + dp(getContext(), i * 0.6f) + grow * 0.3f);
+                canvas.drawRoundRect(rect, rad + grow, rad + grow, pillSoft);
+            }
+            pillPaint.setColor(cs.glassSelected);
+            rect.set(left, top, right, bottom);
+            canvas.drawRoundRect(rect, rad, rad, pillPaint);
+
+            // labels
+            textPaint.setTextSize(sp(getContext(), 14));
+            Paint.FontMetrics fm = textPaint.getFontMetrics();
+            float baseline = h / 2f - (fm.ascent + fm.descent) / 2f;
+            for (int i = 0; i < n; i++) {
+                boolean sel = i == selected;
+                textPaint.setColor(sel ? cs.glassSelectedText : cs.onSurfaceVariant);
+                float cx = inset + cellW * i + cellW / 2f;
+                textPaint.setAlpha(255);
+                canvas.drawText(labels[i], cx, baseline, textPaint);
+            }
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent e) {
+            int n = labels.length;
+            if (n == 0) return false;
+            if (e.getActionMasked() == MotionEvent.ACTION_UP) {
+                float inset = dp(getContext(), 16);
+                float cellW = (getWidth() - inset * 2) / n;
+                int idx = (int) ((e.getX() - inset) / cellW);
+                if (idx >= 0 && idx < n) {
+                    setSelected(idx, true);
+                    if (onSelect != null) onSelect.onSelect(idx);
+                    performClick();
+                    return true;
+                }
+            }
+            return true;
+        }
+
+        @Override
+        public boolean performClick() {
+            return super.performClick();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Glass chip (capsule filter chip)
     // ------------------------------------------------------------------
 
     public static class Chip extends TextView {
         private boolean checked;
-        private int onBg, onText, offText, offStroke, rippleColor;
+        private Theme.Scheme cs;
 
         public Chip(Context c, Theme.Scheme cs, String label) {
             super(c);
-            applyColors(cs);
+            this.cs = cs;
             setText(label);
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
             setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             setIncludeFontPadding(false);
             setGravity(android.view.Gravity.CENTER);
-            setPadding(dpi(c, 16), dpi(c, 7), dpi(c, 16), dpi(c, 7));
+            setPadding(dpi(c, 16), dpi(c, 9), dpi(c, 16), dpi(c, 9));
             setClickable(true);
             setFocusable(true);
             style();
         }
 
         public void applyColors(Theme.Scheme cs) {
-            onBg = cs.secondaryContainer;
-            onText = cs.onSecondaryContainer;
-            offText = cs.onSurfaceVariant;
-            offStroke = cs.outlineVariant;
-            rippleColor = cs.ripple;
+            this.cs = cs;
             style();
         }
 
@@ -395,12 +607,13 @@ public final class Ui {
 
         private void style() {
             Context c = getContext();
-            setTextColor(checked ? onText : offText);
-            float r = dp(c, 8);
             if (checked) {
-                setBackground(rippleRound(c, onBg, rippleColor, r, 0, 0));
+                setTextColor(cs.primary);
+                setBackground(Glass.clickable(c, cs, Glass.CAPSULE,
+                        cs.glassTint, cs.dark ? 0.42f : 0.22f, cs.ripple));
             } else {
-                setBackground(rippleRound(c, 0x00000000, rippleColor, r, offStroke, dp(c, 1)));
+                setTextColor(cs.onSurfaceVariant);
+                setBackground(Glass.clickable(c, cs, Glass.CAPSULE, cs.ripple));
             }
         }
     }

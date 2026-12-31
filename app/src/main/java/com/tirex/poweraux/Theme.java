@@ -25,6 +25,13 @@ public final class Theme {
         public int error, onError, errorContainer, onErrorContainer;
         public int ripple;      // ripple overlay color
         public int scrim;
+
+        // Liquid Glass tokens (iOS 26 material): translucent fills, specular rim,
+        // soft shadow, mesh backdrop and control surfaces.
+        public int backdropTop, backdropBottom, backdropGlowA, backdropGlowB;
+        public int glassFillTop, glassFillBottom, glassRimTop, glassRimBottom;
+        public int glassShadow, glassTint, glassSelected, glassSelectedText;
+        public int glassTrack, glassThumb, switchOn;
     }
 
     public static final int[] PRESET_SEEDS = {
@@ -111,6 +118,23 @@ public final class Theme {
 
             s.ripple = 0x33FFFFFF;
             s.scrim = 0xCC000000;
+
+            // Liquid Glass — dark: deep hue-tinted backdrop so glass has depth to refract
+            s.backdropTop = tone(hue, chroma * 0.32, 7);
+            s.backdropBottom = tone(hue + 28, chroma * 0.46, 16);
+            s.backdropGlowA = withAlpha(tone(hue, chroma * 0.95, 52), 0x66);
+            s.backdropGlowB = withAlpha(tone(hue + 72, chroma * 0.85, 44), 0x55);
+            s.glassFillTop = 0x2EFFFFFF;
+            s.glassFillBottom = 0x12FFFFFF;
+            s.glassRimTop = 0x66FFFFFF;
+            s.glassRimBottom = 0x24FFFFFF;
+            s.glassShadow = 0x80000000;
+            s.glassTint = s.primary;
+            s.glassSelected = 0xF2F4F4F7;
+            s.glassSelectedText = 0xFF0C0C11;
+            s.glassTrack = 0x33FFFFFF;
+            s.glassThumb = 0xFFFFFFFF;
+            s.switchOn = 0xFF30D158;
         } else {
             s.primary = tone(hue, chroma, 40);
             s.onPrimary = tone(hue, chroma, 100);
@@ -148,8 +172,29 @@ public final class Theme {
 
             s.ripple = 0x1F000000;
             s.scrim = 0x99000000;
+
+            // Liquid Glass — light: airy lavender-white backdrop with soft colour bloom
+            s.backdropTop = tone(hue, chroma * 0.08, 98);
+            s.backdropBottom = tone(hue + 20, chroma * 0.18, 93);
+            s.backdropGlowA = withAlpha(tone(hue, chroma * 0.55, 88), 0x88);
+            s.backdropGlowB = withAlpha(tone(hue + 60, chroma * 0.45, 90), 0x66);
+            s.glassFillTop = 0x99FFFFFF;
+            s.glassFillBottom = 0x5CFFFFFF;
+            s.glassRimTop = 0xFFFFFFFF;
+            s.glassRimBottom = 0x80FFFFFF;
+            s.glassShadow = 0x1F241A4D;
+            s.glassTint = s.primary;
+            s.glassSelected = 0xFFFFFFFF;
+            s.glassSelectedText = 0xFF111116;
+            s.glassTrack = 0x1F000000;
+            s.glassThumb = 0xFFFFFFFF;
+            s.switchOn = 0xFF34C759;
         }
         return s;
+    }
+
+    private static int withAlpha(int color, int alpha) {
+        return (color & 0x00FFFFFF) | ((alpha & 0xFF) << 24);
     }
 
     // ------------------------------------------------------------------
