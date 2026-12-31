@@ -30,6 +30,10 @@ public final class Prefs {
     public boolean tune432() { return sp.getBoolean("tune432", false); }
     public void setTune432(boolean v) { sp.edit().putBoolean("tune432", v).apply(); }
 
+    /** HRA engine: 32-bit float pipeline, float AudioTrack at the source rate. On by default. */
+    public boolean hra() { return sp.getBoolean("hra", true); }
+    public void setHra(boolean v) { sp.edit().putBoolean("hra", v).apply(); }
+
     // --- playback
     public boolean shuffle() { return sp.getBoolean("shuffle", false); }
     public void setShuffle(boolean v) { sp.edit().putBoolean("shuffle", v).apply(); }

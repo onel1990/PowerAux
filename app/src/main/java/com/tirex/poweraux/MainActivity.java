@@ -25,6 +25,8 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.animation.AccelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 import android.widget.AdapterView;
 import android.widget.BaseAdapter;
 import android.widget.FrameLayout;
@@ -57,13 +59,19 @@ public final class MainActivity extends Activity implements AudioService.Listene
     private View settingsView;
 
     // library
+    private static final int TAB_ARTISTS = 0;
+    private static final int TAB_ALBUMS = 1;
+    private static final int TAB_SONGS = 2;
     private ListView songsList;
     private ListView albumsList;
+    private ListView artistsList;
     private SongAdapter songAdapter;
     private AlbumAdapter albumAdapter;
-    private Ui.Chip tabSongs;
+    private ArtistAdapter artistAdapter;
+    private Ui.Chip tabArtists;
     private Ui.Chip tabAlbums;
-    private boolean showAlbums = false;
+    private Ui.Chip tabSongs;
+    private int tab = TAB_SONGS;
     private LinearLayout emptyView;
     private TextView emptyTitle;
     private TextView emptySub;
@@ -106,6 +114,8 @@ public final class MainActivity extends Activity implements AudioService.Listene
     private View[] seedDots;
     private Ui.M3Switch swCf;
     private Ui.M3Switch sw432;
+    private Ui.M3Switch swHra;
+    private boolean hraSupported;
     private Ui.M3Slider cfSlider;
     private TextView cfValue;
     private boolean settingsOpen = false;
@@ -113,6 +123,7 @@ public final class MainActivity extends Activity implements AudioService.Listene
     // data
     private final List<Library.Song> songs = new ArrayList<>();
     private final List<Library.Album> albums = new ArrayList<>();
+    private final List<Library.Artist> artists = new ArrayList<>();
     private boolean scanned = false;
     private AudioService svc;
     private boolean resumed = false;
@@ -136,6 +147,7 @@ public final class MainActivity extends Activity implements AudioService.Listene
 
         buildUi();
         setupWindow();
+        registerBackCallback();
         startService(new Intent(this, AudioService.class));
 
         if (hasPermission()) scanLibrary();
@@ -188,15 +200,37 @@ public final class MainActivity extends Activity implements AudioService.Listene
 
     @Override
     public void onBackPressed() {
+        if (handleBack()) return;
+        super.onBackPressed();
+    }
+
+    /**
+     * Closes the topmost in-app screen; false when back should leave the app.
+     * Target 36 enables predictive back, so the system back gesture/button goes
+     * through OnBackInvokedCallback instead of onBackPressed.
+     */
+    private boolean handleBack() {
         if (settingsOpen) {
             closeSettings();
-            return;
+            return true;
         }
         if (playerOpen) {
             closePlayer(true);
-            return;
+            return true;
         }
-        super.onBackPressed();
+        return false;
+    }
+
+    private void registerBackCallback() {
+        if (Build.VERSION.SDK_INT < 33) return;
+        OnBackInvokedCallback cb = new OnBackInvokedCallback() {
+            @Override
+            public void onBackInvoked() {
+                if (!handleBack()) finish();
+            }
+        };
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb);
     }
 
     @Override
@@ -312,27 +346,38 @@ public final class MainActivity extends Activity implements AudioService.Listene
         LinearLayout tabs = new LinearLayout(this);
         tabs.setOrientation(LinearLayout.HORIZONTAL);
         tabs.setPadding(Ui.dpi(this, 20), Ui.dpi(this, 8), Ui.dpi(this, 20), Ui.dpi(this, 8));
-        tabSongs = new Ui.Chip(this, cs, "Songs");
+        tabArtists = new Ui.Chip(this, cs, "Artists");
         tabAlbums = new Ui.Chip(this, cs, "Albums");
+        tabSongs = new Ui.Chip(this, cs, "Songs");
         tabSongs.setChecked(true);
-        tabSongs.setOnClickListener(new View.OnClickListener() {
+        tabArtists.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View x) {
-                showAlbums = false;
+                tab = TAB_ARTISTS;
                 applyTab();
             }
         });
         tabAlbums.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View x) {
-                showAlbums = true;
+                tab = TAB_ALBUMS;
                 applyTab();
             }
         });
-        tabs.addView(tabSongs);
+        tabSongs.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View x) {
+                tab = TAB_SONGS;
+                applyTab();
+            }
+        });
+        tabs.addView(tabArtists);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(WRAP, WRAP);
         tlp.setMargins(Ui.dpi(this, 8), 0, 0, 0);
         tabs.addView(tabAlbums, tlp);
+        LinearLayout.LayoutParams tlp2 = new LinearLayout.LayoutParams(WRAP, WRAP);
+        tlp2.setMargins(Ui.dpi(this, 8), 0, 0, 0);
+        tabs.addView(tabSongs, tlp2);
         v.addView(tabs);
 
         // list area
@@ -383,6 +428,30 @@ public final class MainActivity extends Activity implements AudioService.Listene
         });
         albumsList.setVisibility(View.GONE);
         area.addView(albumsList, new FrameLayout.LayoutParams(MATCH, MATCH));
+
+        artistsList = new ListView(this);
+        artistsList.setDivider(null);
+        artistsList.setDividerHeight(0);
+        artistsList.setSelector(new ColorDrawable(Color.TRANSPARENT));
+        artistsList.setCacheColorHint(Color.TRANSPARENT);
+        artistsList.setClipToPadding(false);
+        artistsList.setPadding(0, 0, 0, Ui.dpi(this, 4));
+        artistAdapter = new ArtistAdapter();
+        artistsList.setAdapter(artistAdapter);
+        artistsList.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+            @Override
+            public void onItemClick(AdapterView<?> p, View view, int pos, long id) {
+                AudioService s = s();
+                if (s == null || pos < 0 || pos >= artists.size()) return;
+                Library.Artist a = artists.get(pos);
+                s.playQueue(a.songs, 0);
+                updateMini();
+                updatePlayer();
+                if (s.current() != null) openPlayer(true);
+            }
+        });
+        artistsList.setVisibility(View.GONE);
+        area.addView(artistsList, new FrameLayout.LayoutParams(MATCH, MATCH));
 
         // empty / permission state
         emptyView = new LinearLayout(this);
@@ -520,6 +589,37 @@ public final class MainActivity extends Activity implements AudioService.Listene
             }
         });
 
+        // fx chips (vertical column on the left side, under the album art)
+        LinearLayout chips = new LinearLayout(this);
+        chips.setOrientation(LinearLayout.VERTICAL);
+        chips.setGravity(Gravity.START);
+        chips.setPadding(Ui.dpi(this, 24), 0, 0, Ui.dpi(this, 4));
+        chipCf = new Ui.Chip(this, cs, "Crossfeed");
+        chipCf.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View x) {
+                AudioService s = s();
+                if (s == null) return;
+                s.setCrossfeed(!s.crossfeed(), s.crossfeedAmount());
+                updatePlayer();
+            }
+        });
+        chips.addView(chipCf, new LinearLayout.LayoutParams(WRAP, WRAP));
+        chip432 = new Ui.Chip(this, cs, "432 Hz tuning");
+        chip432.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View x) {
+                AudioService s = s();
+                if (s == null) return;
+                s.setTuning432(!s.tune432());
+                updatePlayer();
+            }
+        });
+        LinearLayout.LayoutParams c2lp = new LinearLayout.LayoutParams(WRAP, WRAP);
+        c2lp.setMargins(0, Ui.dpi(this, 8), 0, 0);
+        chips.addView(chip432, c2lp);
+        v.addView(chips, new LinearLayout.LayoutParams(MATCH, WRAP));
+
         // title / subtitle
         pTitle = Ui.text(this, "", 22, cs.onSurface, true);
         pTitle.setSingleLine(true);
@@ -617,36 +717,6 @@ public final class MainActivity extends Activity implements AudioService.Listene
         ctrl.addView(btnRepeat, ctrlLp(46));
         v.addView(ctrl, new LinearLayout.LayoutParams(MATCH, WRAP));
 
-        // fx chips
-        LinearLayout chips = new LinearLayout(this);
-        chips.setOrientation(LinearLayout.HORIZONTAL);
-        chips.setGravity(Gravity.CENTER);
-        chips.setPadding(0, Ui.dpi(this, 2), 0, Ui.dpi(this, 14));
-        chipCf = new Ui.Chip(this, cs, "Crossfeed");
-        chipCf.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View x) {
-                AudioService s = s();
-                if (s == null) return;
-                s.setCrossfeed(!s.crossfeed(), s.crossfeedAmount());
-                updatePlayer();
-            }
-        });
-        chips.addView(chipCf);
-        chip432 = new Ui.Chip(this, cs, "432 Hz tuning");
-        chip432.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View x) {
-                AudioService s = s();
-                if (s == null) return;
-                s.setTuning432(!s.tune432());
-                updatePlayer();
-            }
-        });
-        LinearLayout.LayoutParams c2lp = new LinearLayout.LayoutParams(WRAP, WRAP);
-        c2lp.setMargins(Ui.dpi(this, 8), 0, 0, 0);
-        chips.addView(chip432, c2lp);
-        v.addView(chips, new LinearLayout.LayoutParams(MATCH, WRAP));
         return v;
     }
 
@@ -823,11 +893,44 @@ public final class MainActivity extends Activity implements AudioService.Listene
         tRow.addView(sw432);
         v.addView(tRow);
 
+        // --- HRA engine
+        hraSupported = AudioEngine.floatSupported(0);
+        LinearLayout hRow = new LinearLayout(this);
+        hRow.setOrientation(LinearLayout.HORIZONTAL);
+        hRow.setGravity(Gravity.CENTER_VERTICAL);
+        hRow.setPadding(0, Ui.dpi(this, 14), 0, 0);
+        LinearLayout hText = new LinearLayout(this);
+        hText.setOrientation(LinearLayout.VERTICAL);
+        hText.addView(Ui.text(this, "HRA sound engine", 16, cs.onSurface, true));
+        hText.addView(Ui.text(this,
+                hraSupported
+                        ? "32-bit float pipeline at the source sample rate — native 24-bit / 192 kHz playback on supported outputs."
+                        : "Not supported by this device's audio output — 16-bit PCM playback only.",
+                12.5f, cs.onSurfaceVariant, false));
+        LinearLayout.LayoutParams hrlp = new LinearLayout.LayoutParams(0, WRAP, 1f);
+        hrlp.rightMargin = Ui.dpi(this, 12);
+        hRow.addView(hText, hrlp);
+        swHra = new Ui.M3Switch(this, cs);
+        swHra.setOnChecked(new Ui.M3Switch.OnChecked() {
+            @Override
+            public void onChecked(boolean checked) {
+                prefs.setHra(checked);
+                AudioService s = s();
+                if (s != null) s.setHra(checked);
+            }
+        });
+        if (!hraSupported) {
+            swHra.setEnabled(false);
+            swHra.setAlpha(0.4f);
+        }
+        hRow.addView(swHra);
+        v.addView(hRow);
+
         // --- About
         v.addView(sectionLabel("ABOUT"));
         v.addView(Ui.text(this, "PowerAux 1.0", 16, cs.onSurface, true));
         TextView ab = Ui.text(this,
-                "Local music player · Material 3 · Crossfeed and 432 Hz tuning in the DSP path.",
+                "Local music player · Material 3 · Crossfeed, 432 Hz tuning and 32-bit float HRA engine in the DSP path.",
                 13, cs.onSurfaceVariant, false);
         LinearLayout.LayoutParams ablp = new LinearLayout.LayoutParams(MATCH, WRAP);
         ablp.topMargin = Ui.dpi(this, 4);
@@ -842,10 +945,12 @@ public final class MainActivity extends Activity implements AudioService.Listene
     // ------------------------------------------------------------------
 
     private void applyTab() {
-        songsList.setVisibility(showAlbums ? View.GONE : View.VISIBLE);
-        albumsList.setVisibility(showAlbums ? View.VISIBLE : View.GONE);
-        tabSongs.setChecked(!showAlbums);
-        tabAlbums.setChecked(showAlbums);
+        songsList.setVisibility(tab == TAB_SONGS ? View.VISIBLE : View.GONE);
+        albumsList.setVisibility(tab == TAB_ALBUMS ? View.VISIBLE : View.GONE);
+        artistsList.setVisibility(tab == TAB_ARTISTS ? View.VISIBLE : View.GONE);
+        tabSongs.setChecked(tab == TAB_SONGS);
+        tabAlbums.setChecked(tab == TAB_ALBUMS);
+        tabArtists.setChecked(tab == TAB_ARTISTS);
         updateEmpty();
     }
 
@@ -884,6 +989,7 @@ public final class MainActivity extends Activity implements AudioService.Listene
         }
         swCf.setChecked(prefs.crossfeed());
         sw432.setChecked(prefs.tune432());
+        swHra.setChecked(hraSupported && prefs.hra());
         int amt = prefs.crossfeedAmount();
         cfSlider.setProgress(amt / 100f);
         cfValue.setText(amt + "%");
@@ -1132,6 +1238,7 @@ public final class MainActivity extends Activity implements AudioService.Listene
             public void run() {
                 final List<Library.Song> list = Library.scan(getApplicationContext());
                 final List<Library.Album> al = Library.albums(list);
+                final List<Library.Artist> ar = Library.artists(list);
                 ui.post(new Runnable() {
                     @Override
                     public void run() {
@@ -1139,9 +1246,12 @@ public final class MainActivity extends Activity implements AudioService.Listene
                         songs.addAll(list);
                         albums.clear();
                         albums.addAll(al);
+                        artists.clear();
+                        artists.addAll(ar);
                         scanned = true;
                         songAdapter.notifyDataSetChanged();
                         albumAdapter.notifyDataSetChanged();
+                        artistAdapter.notifyDataSetChanged();
                         updateEmpty();
                     }
                 });
@@ -1264,6 +1374,46 @@ public final class MainActivity extends Activity implements AudioService.Listene
             r.sub.setTextColor(cs.onSurfaceVariant);
             if (!a.songs.isEmpty()) {
                 ArtLoader.bind(r.art, "a" + a.id, a.songs.get(0),
+                        Ui.dpi(MainActivity.this, 48), phList);
+            }
+            return r;
+        }
+    }
+
+    private final class ArtistAdapter extends BaseAdapter {
+        @Override
+        public int getCount() {
+            return artists.size();
+        }
+
+        @Override
+        public Object getItem(int p) {
+            return artists.get(p);
+        }
+
+        @Override
+        public long getItemId(int p) {
+            return p;
+        }
+
+        @Override
+        public View getView(int pos, View cv, ViewGroup parent) {
+            Row r;
+            if (cv instanceof Row) {
+                r = (Row) cv;
+            } else {
+                r = new Row(false);
+            }
+            Library.Artist a = artists.get(pos);
+            r.title.setText(a.name);
+            r.title.setTextColor(cs.onSurface);
+            int n = a.songs.size();
+            r.sub.setText(a.albumCount + (a.albumCount == 1 ? " album" : " albums")
+                    + " · " + n + (n == 1 ? " song" : " songs"));
+            r.sub.setTextColor(cs.onSurfaceVariant);
+            if (!a.songs.isEmpty()) {
+                Library.Song first = a.songs.get(0);
+                ArtLoader.bind(r.art, "a" + first.albumId, first,
                         Ui.dpi(MainActivity.this, 48), phList);
             }
             return r;

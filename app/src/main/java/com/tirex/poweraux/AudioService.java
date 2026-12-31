@@ -59,6 +59,7 @@ public final class AudioService extends Service implements AudioEngine.Callback 
     private boolean cfOn = false;
     private int cfAmount = 50;
     private boolean tune432 = false;
+    private boolean hra = true;
     private long posMs = 0;
     private long durationMs = 0;
 
@@ -86,10 +87,12 @@ public final class AudioService extends Service implements AudioEngine.Callback 
         cfOn = prefs.crossfeed();
         cfAmount = prefs.crossfeedAmount();
         tune432 = prefs.tune432();
+        hra = prefs.hra();
 
         engine = new AudioEngine(this, this);
         engine.setCrossfeed(cfOn, cfAmount);
         engine.setTuning432(tune432);
+        engine.setHra(hra);
 
         nm = getSystemService(NotificationManager.class);
         NotificationChannel ch = new NotificationChannel(CHANNEL, "Playback", NotificationManager.IMPORTANCE_LOW);
@@ -393,6 +396,12 @@ public final class AudioService extends Service implements AudioEngine.Callback 
         engine.setTuning432(on);
     }
 
+    public void setHra(boolean on) {
+        hra = on;
+        prefs.setHra(on);
+        engine.setHra(on);
+    }
+
     // ------------------------------------------------------------------
     // state getters
     // ------------------------------------------------------------------
@@ -436,6 +445,10 @@ public final class AudioService extends Service implements AudioEngine.Callback 
 
     public boolean tune432() {
         return tune432;
+    }
+
+    public boolean hra() {
+        return hra;
     }
 
     // ------------------------------------------------------------------

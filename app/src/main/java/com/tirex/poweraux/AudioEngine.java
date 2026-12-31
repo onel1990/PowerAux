@@ -8,16 +8,25 @@ import android.media.MediaCodec;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Decode -> DSP (crossfeed, 432 Hz resample) -> PCM AudioTrack pipeline.
  * One worker thread owns all media objects; control calls only flip flags.
+ *
+ * HRA engine: when enabled, the AudioTrack runs in ENCODING_PCM_FLOAT at the
+ * source sample rate, so the whole path stays 32-bit float. Decoders are asked
+ * for float PCM too, except passthrough audio/raw decoders: they claim the
+ * requested pcm-encoding in their output format without converting samples
+ * (Android 17 exposes FLAC as audio/raw, 16-bit PCM), so reading their output
+ * as float yields pure noise. Raw sources keep their declared encoding.
  */
 public final class AudioEngine {
 
@@ -40,6 +49,7 @@ public final class AudioEngine {
     private boolean cfOn;
     private int cfAmount = 50;
     private boolean tune432;
+    private boolean hraOn = true;
     private float volume = 1f;
     private boolean quit;
 
@@ -101,6 +111,13 @@ public final class AudioEngine {
         }
     }
 
+    public void setHra(boolean on) {
+        synchronized (lock) {
+            hraOn = on;
+            lock.notifyAll();
+        }
+    }
+
     public void setVolume(float v) {
         synchronized (lock) {
             volume = Math.max(0f, Math.min(1f, v));
@@ -128,6 +145,8 @@ public final class AudioEngine {
         float[] or = new float[8704];
         short[] pend = new short[16384];
         int pendOff, pendLen;
+        float[] pendF = new float[16384];
+        int pendOffF, pendLenF;
 
         void ensureIn(int frames) {
             if (l.length < frames) {
@@ -147,6 +166,10 @@ public final class AudioEngine {
         void ensureShort(int n) {
             if (pend.length < n) pend = new short[n];
         }
+
+        void ensureFloat(int n) {
+            if (pendF.length < n) pendF = new float[n];
+        }
     }
 
     private void workerMain() {
@@ -161,8 +184,11 @@ public final class AudioEngine {
         int sampleRate = 44100;
         int channels = 2;
         int pcmEnc = AudioFormat.ENCODING_PCM_16BIT;
+        int trackEnc = AudioFormat.ENCODING_PCM_16BIT;
+        boolean rawPassthrough = false;
         boolean inputEos = false, finished = false, finishedNotified = false;
         boolean trackPaused = true, syncPos = false;
+        boolean floatOut = false, lastHra = true;
         long durUs = 0, posUs = 0, lastReportMs = -1;
         String curUri = null;
         float lastVol = -1f, lastCfAmt = -1f;
@@ -171,7 +197,7 @@ public final class AudioEngine {
         try {
             while (true) {
                 String wantUri;
-                boolean wantPaused, wantQuit, wantCf, want432;
+                boolean wantPaused, wantQuit, wantCf, want432, wantHra;
                 int wantCfAmount;
                 long wantSeek;
                 float wantVol;
@@ -182,6 +208,7 @@ public final class AudioEngine {
                     wantCf = cfOn;
                     wantCfAmount = cfAmount;
                     want432 = tune432;
+                    wantHra = hraOn;
                     wantVol = volume;
                     wantSeek = seekReqUs;
                     seekReqUs = -1;
@@ -210,17 +237,32 @@ public final class AudioEngine {
                         MediaFormat fmt = ex.getTrackFormat(ti);
                         String mime = fmt.getString(MediaFormat.KEY_MIME);
                         ex.selectTrack(ti);
-                        codec = MediaCodec.createDecoderByType(mime);
-                        codec.configure(fmt, null, null, 0);
-                        codec.start();
                         durUs = fmt.containsKey(MediaFormat.KEY_DURATION) ? fmt.getLong(MediaFormat.KEY_DURATION) : 0L;
                         sampleRate = fmt.containsKey(MediaFormat.KEY_SAMPLE_RATE) ? fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE) : 44100;
                         channels = fmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT) ? fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT) : 2;
-                        pcmEnc = AudioFormat.ENCODING_PCM_16BIT;
+                        trackEnc = normalizePcmEncoding(fmt.getInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT));
+                        rawPassthrough = "audio/raw".equals(mime);
+                        codec = MediaCodec.createDecoderByType(mime);
+                        boolean floatSink = wantHra && floatSupported(sampleRate) && !rawPassthrough;
+                        if (floatSink) {
+                            // HRA: ask the decoder for float PCM (24-bit+ sources keep their headroom).
+                            fmt.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_FLOAT);
+                        }
+                        try {
+                            codec.configure(fmt, null, null, 0);
+                        } catch (Exception ce) {
+                            if (!floatSink) throw ce;
+                            fmt.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT);
+                            codec.configure(fmt, null, null, 0);
+                        }
+                        codec.start();
+                        pcmEnc = rawPassthrough ? trackEnc : AudioFormat.ENCODING_PCM_16BIT;
                         cf = new Dsp.Crossfeed(sampleRate);
                         rs.reset();
-                        at = buildTrack(sampleRate);
+                        at = buildTrack(sampleRate, wantHra);
                         if (at == null) throw new IOException("AudioTrack init failed @" + sampleRate);
+                        floatOut = isFloatTrack(at);
+                        lastHra = wantHra;
                         lastVol = -1f;
                         lastCfAmt = -1f;
                         trackPaused = true;
@@ -307,6 +349,8 @@ public final class AudioEngine {
                     finishedNotified = false;
                     bufs.pendOff = 0;
                     bufs.pendLen = 0;
+                    bufs.pendOffF = 0;
+                    bufs.pendLenF = 0;
                     if (cf != null) cf.reset();
                     rs.reset();
                     lastReportMs = -1;
@@ -346,29 +390,55 @@ public final class AudioEngine {
                         lastCfAmt = amt;
                     }
                 }
+                // HRA toggle: swap the AudioTrack between 16-bit and 32-bit float
+                if (at != null && wantHra != lastHra) {
+                    lastHra = wantHra;
+                    AudioTrack nt = buildTrack(sampleRate, wantHra);
+                    if (nt != null) {
+                        boolean wasPlaying = !trackPaused && !wantPaused;
+                        releaseTrack(at);
+                        at = nt;
+                        floatOut = isFloatTrack(at);
+                        lastVol = -1f;
+                        bufs.pendOff = 0;
+                        bufs.pendLen = 0;
+                        bufs.pendOffF = 0;
+                        bufs.pendLenF = 0;
+                        if (wasPlaying) {
+                            at.play();
+                            trackPaused = false;
+                        } else {
+                            trackPaused = true;
+                        }
+                    }
+                }
                 if (at != null && wantVol != lastVol) {
                     at.setVolume(wantVol);
                     lastVol = wantVol;
                 }
 
                 // (E) drain pending PCM into the AudioTrack
-                if (bufs.pendLen > 0) {
+                if (floatOut && bufs.pendLenF > 0) {
+                    int w = at.write(bufs.pendF, bufs.pendOffF, bufs.pendLenF, AudioTrack.WRITE_NON_BLOCKING);
+                    if (w > 0) {
+                        bufs.pendOffF += w;
+                        bufs.pendLenF -= w;
+                        if (bufs.pendLenF == 0) bufs.pendOffF = 0;
+                    } else if (w < 0) {
+                        reportWriteError(w);
+                    } else {
+                        Thread.sleep(1);
+                    }
+                    continue;
+                }
+                if (!floatOut && bufs.pendLen > 0) {
                     int w = at.write(bufs.pend, bufs.pendOff, bufs.pendLen, AudioTrack.WRITE_NON_BLOCKING);
                     if (w > 0) {
                         bufs.pendOff += w;
                         bufs.pendLen -= w;
                         if (bufs.pendLen == 0) bufs.pendOff = 0;
                     } else if (w < 0) {
-                        final String msg = "AudioTrack write error " + w;
-                        post(new Runnable() {
-                            @Override
-                            public void run() {
-                                cb.onError(msg);
-                            }
-                        });
-                        synchronized (lock) {
-                            paused = true;
-                        }
+                        reportWriteError(w);
                     } else {
                         Thread.sleep(1);
                     }
@@ -414,18 +484,26 @@ public final class AudioEngine {
                     int nch = of.getInteger(MediaFormat.KEY_CHANNEL_COUNT, 0);
                     int nenc = of.getInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT);
                     if (nch > 0) channels = nch;
-                    pcmEnc = (nenc == AudioFormat.ENCODING_PCM_FLOAT || nenc == AudioFormat.ENCODING_PCM_16BIT)
-                            ? nenc : AudioFormat.ENCODING_PCM_16BIT;
+                    // A raw passthrough decoder echoes the requested encoding without
+                    // converting samples; the track format carries the real encoding.
+                    pcmEnc = rawPassthrough ? trackEnc : normalizePcmEncoding(nenc);
                     if (nsr > 0 && nsr != sampleRate) {
                         sampleRate = nsr;
-                        AudioTrack nt = buildTrack(sampleRate);
+                        AudioTrack nt = buildTrack(sampleRate, wantHra);
                         if (nt != null) {
                             releaseTrack(at);
                             at = nt;
+                            floatOut = isFloatTrack(at);
+                            bufs.pendOff = 0;
+                            bufs.pendLen = 0;
+                            bufs.pendOffF = 0;
+                            bufs.pendLenF = 0;
                             lastVol = -1f;
                             if (!wantPaused) {
                                 at.play();
                                 trackPaused = false;
+                            } else {
+                                trackPaused = true;
                             }
                         }
                         cf = new Dsp.Crossfeed(sampleRate);
@@ -450,14 +528,27 @@ public final class AudioEngine {
                                 srcR = bufs.r;
                                 n = frames;
                             }
-                            bufs.ensureShort(n * 2);
-                            short[] pend = bufs.pend;
-                            for (int i = 0; i < n; i++) {
-                                pend[i * 2] = clamp16(srcL[i]);
-                                pend[i * 2 + 1] = clamp16(srcR[i]);
+                            if (floatOut) {
+                                // HRA: hand 32-bit float straight to the AudioTrack
+                                bufs.ensureFloat(n * 2);
+                                float[] pendF = bufs.pendF;
+                                for (int i = 0; i < n; i++) {
+                                    float L = srcL[i], R = srcR[i];
+                                    pendF[i * 2] = L > 1f ? 1f : (L < -1f ? -1f : L);
+                                    pendF[i * 2 + 1] = R > 1f ? 1f : (R < -1f ? -1f : R);
+                                }
+                                bufs.pendOffF = 0;
+                                bufs.pendLenF = n * 2;
+                            } else {
+                                bufs.ensureShort(n * 2);
+                                short[] pend = bufs.pend;
+                                for (int i = 0; i < n; i++) {
+                                    pend[i * 2] = clamp16(srcL[i]);
+                                    pend[i * 2 + 1] = clamp16(srcR[i]);
+                                }
+                                bufs.pendOff = 0;
+                                bufs.pendLen = n * 2;
                             }
-                            bufs.pendOff = 0;
-                            bufs.pendLen = n * 2;
 
                             if (bi.presentationTimeUs >= 0) {
                                 posUs = bi.presentationTimeUs;
@@ -520,6 +611,30 @@ public final class AudioEngine {
                 b.r[f] = R;
             }
             return frames;
+        } else if (enc == AudioFormat.ENCODING_PCM_32BIT) {
+            int frames = bi.size / (4 * ch);
+            if (frames <= 0) return 0;
+            b.ensureIn(frames);
+            for (int f = 0; f < frames; f++) {
+                int p = off + f * 4 * ch;
+                float L = bb.getInt(p) / 2147483648f;
+                float R = ch > 1 ? bb.getInt(p + 4) / 2147483648f : L;
+                b.l[f] = L;
+                b.r[f] = R;
+            }
+            return frames;
+        } else if (enc == AudioFormat.ENCODING_PCM_24BIT_PACKED) {
+            int frames = bi.size / (3 * ch);
+            if (frames <= 0) return 0;
+            b.ensureIn(frames);
+            for (int f = 0; f < frames; f++) {
+                int p = off + f * 3 * ch;
+                float L = pcm24(bb, p) / 8388608f;
+                float R = ch > 1 ? pcm24(bb, p + 3) / 8388608f : L;
+                b.l[f] = L;
+                b.r[f] = R;
+            }
+            return frames;
         } else {
             int frames = bi.size / (2 * ch);
             if (frames <= 0) return 0;
@@ -535,6 +650,20 @@ public final class AudioEngine {
         }
     }
 
+    /** Signed 24-bit little-endian sample, sign-extended to int. */
+    private static int pcm24(ByteBuffer bb, int p) {
+        return (bb.get(p) & 0xFF) | ((bb.get(p + 1) & 0xFF) << 8) | (bb.get(p + 2) << 16);
+    }
+
+    private static int normalizePcmEncoding(int enc) {
+        if (enc == AudioFormat.ENCODING_PCM_FLOAT
+                || enc == AudioFormat.ENCODING_PCM_32BIT
+                || enc == AudioFormat.ENCODING_PCM_24BIT_PACKED) {
+            return enc;
+        }
+        return AudioFormat.ENCODING_PCM_16BIT;
+    }
+
     private static short clamp16(float v) {
         int s = (int) (v * 32767f + (v >= 0 ? 0.5f : -0.5f));
         if (s > 32767) s = 32767;
@@ -542,17 +671,27 @@ public final class AudioEngine {
         return (short) s;
     }
 
-    private AudioTrack buildTrack(int sr) {
+    /** HRA on: try a 32-bit float sink first, fall back to 16-bit PCM. */
+    private static AudioTrack buildTrack(int sr, boolean hra) {
+        if (hra) {
+            AudioTrack t = buildTrack(sr, AudioFormat.ENCODING_PCM_FLOAT);
+            if (t != null) return t;
+        }
+        return buildTrack(sr, AudioFormat.ENCODING_PCM_16BIT);
+    }
+
+    private static AudioTrack buildTrack(int sr, int encoding) {
         try {
-            int min = AudioTrack.getMinBufferSize(sr, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT);
+            int min = AudioTrack.getMinBufferSize(sr, AudioFormat.CHANNEL_OUT_STEREO, encoding);
             if (min <= 0) return null;
-            int buf = Math.max(min * 2, sr * 4 / 5); // roughly 200 ms
+            int bytesPerFrame = encoding == AudioFormat.ENCODING_PCM_FLOAT ? 8 : 4;
+            int buf = Math.max(min * 2, sr * bytesPerFrame / 5); // roughly 200 ms
             AudioAttributes attrs = new AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                     .build();
             AudioFormat af = new AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setEncoding(encoding)
                     .setSampleRate(sr)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
                     .build();
@@ -569,6 +708,40 @@ public final class AudioEngine {
             return t;
         } catch (Throwable e) {
             return null;
+        }
+    }
+
+    private static boolean isFloatTrack(AudioTrack t) {
+        return t != null && t.getFormat().getEncoding() == AudioFormat.ENCODING_PCM_FLOAT;
+    }
+
+    private static final ConcurrentHashMap<Integer, Boolean> FLOAT_CACHE = new ConcurrentHashMap<>();
+
+    /**
+     * True if this device can open a 32-bit float stereo AudioTrack at the given
+     * sample rate (0 = 48000). Result is cached per rate.
+     */
+    public static boolean floatSupported(int sampleRate) {
+        int sr = sampleRate > 0 ? sampleRate : 48000;
+        Boolean cached = FLOAT_CACHE.get(sr);
+        if (cached != null) return cached;
+        AudioTrack t = buildTrack(sr, AudioFormat.ENCODING_PCM_FLOAT);
+        boolean ok = isFloatTrack(t);
+        releaseTrack(t);
+        FLOAT_CACHE.put(sr, ok);
+        return ok;
+    }
+
+    private void reportWriteError(final int w) {
+        final String msg = "AudioTrack write error " + w;
+        post(new Runnable() {
+            @Override
+            public void run() {
+                cb.onError(msg);
+            }
+        });
+        synchronized (lock) {
+            paused = true;
         }
     }
 

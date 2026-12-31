@@ -10,8 +10,10 @@ import android.provider.MediaStore;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 
 /** MediaStore backed music library. */
 public final class Library {
@@ -40,6 +42,13 @@ public final class Library {
         public long id;
         public String name;
         public String artist;
+        public final List<Song> songs = new ArrayList<>();
+    }
+
+    public static final class Artist {
+        public String name;
+        public String key;
+        public int albumCount;
         public final List<Song> songs = new ArrayList<>();
     }
 
@@ -108,6 +117,37 @@ public final class Library {
         Collections.sort(res, new Comparator<Album>() {
             @Override
             public int compare(Album a, Album b) {
+                return String.CASE_INSENSITIVE_ORDER.compare(a.name, b.name);
+            }
+        });
+        return res;
+    }
+
+    /** Groups songs by displayed artist name, sorted case-insensitively. */
+    public static List<Artist> artists(List<Song> songs) {
+        LinkedHashMap<String, Artist> map = new LinkedHashMap<>();
+        for (Song s : songs) {
+            String name = s.displayArtist().trim();
+            if (name.isEmpty()) name = "Unknown artist";
+            String key = name.toLowerCase(Locale.ROOT);
+            Artist a = map.get(key);
+            if (a == null) {
+                a = new Artist();
+                a.name = name;
+                a.key = key;
+                map.put(key, a);
+            }
+            a.songs.add(s);
+        }
+        for (Artist a : map.values()) {
+            HashSet<Long> albumIds = new HashSet<>();
+            for (Song s : a.songs) albumIds.add(s.albumId);
+            a.albumCount = albumIds.size();
+        }
+        List<Artist> res = new ArrayList<>(map.values());
+        Collections.sort(res, new Comparator<Artist>() {
+            @Override
+            public int compare(Artist a, Artist b) {
                 return String.CASE_INSENSITIVE_ORDER.compare(a.name, b.name);
             }
         });
