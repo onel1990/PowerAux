@@ -1,6 +1,6 @@
 # PowerAux
 
-PowerAux 1.2 — offline Android music player written in pure Java — Liquid Glass (iOS 26 material) UI, MediaSession + notification controls, crossfeed, 432 Hz tuning and a 32-bit float HRA engine in the DSP path. No third-party libraries, no Gradle: the APK is built with the Android SDK command-line tools (aapt2, d8, apksigner).
+PowerAux 1.2 — offline Android music player written in pure Java —MediaSession + notification controls, crossfeed, 432 Hz tuning and a 32-bit float HRA engine in the DSP path. No third-party libraries, no Gradle: the APK is built with the Android SDK command-line tools (aapt2, d8, apksigner).
 
 | Library | Albums | Player | Settings |
 |---|---|---|---|
