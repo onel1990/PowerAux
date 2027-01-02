@@ -6,9 +6,11 @@ import android.graphics.Color;
 import android.os.Build;
 
 /**
- * Material 3 style color scheme generated from a seed color with OKLCH tonal
- * palettes (light and dark). Also supports a "dynamic" seed taken from the
- * system wallpaper.
+ * Odometer / instrument-cluster theme built from a seed colour with OKLCH tonal
+ * palettes. Dark mode is a night cockpit (carbon plates, LED lit scale, red
+ * needle); light mode is a day cockpit (brushed alloy plates, dark ticks, red
+ * needle). The same tokens drive the library / settings panels (Panel.java, Ui)
+ * and mirror the Now Playing dashboard (Dash.java).
  */
 public final class Theme {
 
@@ -26,12 +28,19 @@ public final class Theme {
         public int ripple;      // ripple overlay color
         public int scrim;
 
-        // Liquid Glass tokens (iOS 26 material): translucent fills, specular rim,
-        // soft shadow, mesh backdrop and control surfaces.
-        public int backdropTop, backdropBottom, backdropGlowA, backdropGlowB;
-        public int glassFillTop, glassFillBottom, glassRimTop, glassRimBottom;
-        public int glassShadow, glassTint, glassSelected, glassSelectedText;
-        public int glassTrack, glassThumb, switchOn;
+        // Instrument-cluster tokens.
+        public int plateTop, plateMid, plateBottom;   // panel face gradient (top -> bottom)
+        public int plateRim, plateRimSoft;            // bezel rim + inner hairline
+        public int plateShadow;                       // cast shadow under panels
+        public int tickOff, tickOffMajor;             // unlit ruler ticks (minor / major)
+        public int needle;                            // red indicator needle / index mark
+        public int cellBg, cellEdge, digit, digitDim; // odometer digit windows
+        public int led;                               // lit accent (seed colour, LED green by default)
+        public int ink, inkDim;                       // primary / secondary text on plates
+        public int backdropTop, backdropBottom, backdropGlow; // screen backdrop gradient + LED bloom
+        public int dots;                              // dot-matrix texture on the backdrop
+        public int selected, selectedText;            // segmented pill (plate + label)
+        public int swTrackOff, swTrackOn, swKnobHi, swKnobLo, swKnobEdge; // control knob switch
     }
 
     public static final int[] PRESET_SEEDS = {
@@ -41,13 +50,15 @@ public final class Theme {
             0xFF8A4E00, // amber
             0xFFA8314E, // rose
             0xFF3F5F8F, // slate blue
+            0xFF1DB954, // spotify green
     };
 
     public static final String[] PRESET_NAMES = {
-            "Violet", "Teal", "Forest", "Amber", "Rose", "Slate"
+            "Violet", "Teal", "Forest", "Amber", "Rose", "Slate", "Spotify"
     };
 
-    public static final int DEFAULT_SEED = PRESET_SEEDS[0];
+    /** Default theme: Spotify green. */
+    public static final int DEFAULT_SEED = 0xFF1DB954;
 
     private Theme() {}
 
@@ -116,25 +127,59 @@ public final class Theme {
             s.errorContainer = tone(25, 0.15, 30);
             s.onErrorContainer = tone(25, 0.15, 90);
 
-            s.ripple = 0x33FFFFFF;
+            s.ripple = 0x2EFFFFFF;
             s.scrim = 0xCC000000;
 
-            // Liquid Glass — dark: deep hue-tinted backdrop so glass has depth to refract
-            s.backdropTop = tone(hue, chroma * 0.32, 7);
-            s.backdropBottom = tone(hue + 28, chroma * 0.46, 16);
-            s.backdropGlowA = withAlpha(tone(hue, chroma * 0.95, 52), 0x66);
-            s.backdropGlowB = withAlpha(tone(hue + 72, chroma * 0.85, 44), 0x55);
-            s.glassFillTop = 0x2EFFFFFF;
-            s.glassFillBottom = 0x12FFFFFF;
-            s.glassRimTop = 0x66FFFFFF;
-            s.glassRimBottom = 0x24FFFFFF;
-            s.glassShadow = 0x80000000;
-            s.glassTint = s.primary;
-            s.glassSelected = 0xF2F4F4F7;
-            s.glassSelectedText = 0xFF0C0C11;
-            s.glassTrack = 0x33FFFFFF;
-            s.glassThumb = 0xFFFFFFFF;
-            s.switchOn = 0xFF30D158;
+            // Instrument cluster — night cockpit: carbon plates, LED lit scale, red needle.
+            // The LED is fixed dashboard green like the Now Playing cluster; the seed only
+            // tints the carbon plates, bezel and bloom.
+            s.led = 0xFF1DB954;
+            s.primary = s.led;
+            s.primaryContainer = tone(hue, Math.max(chroma, 0.10), 26);
+            s.onPrimaryContainer = 0xFFE6FFEE;
+
+            s.plateTop = tone(hue, chroma * 0.12, 17);
+            s.plateMid = tone(hue, chroma * 0.10, 9);
+            s.plateBottom = tone(hue, chroma * 0.08, 5);
+            s.plateRim = tone(hue, chroma * 0.12, 31);
+            s.plateRimSoft = 0x1AFFFFFF;
+            s.plateShadow = 0xA6000000;
+
+            s.tickOff = tone(hue, chroma * 0.14, 36);
+            s.tickOffMajor = tone(hue, chroma * 0.14, 48);
+            s.needle = 0xFFF23F36;
+
+            s.cellBg = 0xFF0A0F0D;
+            s.cellEdge = tone(hue, chroma * 0.12, 22);
+            s.digit = 0xFFF4FFF8;
+            s.digitDim = tone(hue, chroma * 0.24, 62);
+
+            s.ink = 0xFFF4FFF8;
+            s.inkDim = tone(hue, chroma * 0.14, 68);
+            s.surface = tone(hue, chroma * 0.08, 6);
+            s.onSurface = s.ink;
+            s.onSurfaceVariant = s.inkDim;
+            s.outline = s.plateRim;
+            s.outlineVariant = s.tickOff;
+            s.surfaceContainerLowest = s.plateBottom;
+            s.surfaceContainerLow = s.plateMid;
+            s.surfaceContainer = s.plateMid;
+            s.surfaceContainerHigh = s.plateTop;
+            s.surfaceContainerHighest = s.plateTop;
+
+            s.backdropTop = tone(hue, chroma * 0.12, 4);
+            s.backdropBottom = tone(hue, chroma * 0.10, 8);
+            s.backdropGlow = withAlpha(tone(hue, Math.max(chroma, 0.08) * 0.80, 44), 0x4A);
+            s.dots = 0x12FFFFFF;
+
+            s.selected = tone(hue, chroma * 0.16, 25);
+            s.selectedText = s.led;
+
+            s.swTrackOff = tone(hue, chroma * 0.10, 15);
+            s.swTrackOn = tone(hue, Math.max(chroma, 0.10) * 0.70, 34);
+            s.swKnobHi = 0xFFF2F8F4;
+            s.swKnobLo = 0xFF9CACA3;
+            s.swKnobEdge = tone(hue, chroma * 0.10, 7);
         } else {
             s.primary = tone(hue, chroma, 40);
             s.onPrimary = tone(hue, chroma, 100);
@@ -173,22 +218,54 @@ public final class Theme {
             s.ripple = 0x1F000000;
             s.scrim = 0x99000000;
 
-            // Liquid Glass — light: airy lavender-white backdrop with soft colour bloom
-            s.backdropTop = tone(hue, chroma * 0.08, 98);
-            s.backdropBottom = tone(hue + 20, chroma * 0.18, 93);
-            s.backdropGlowA = withAlpha(tone(hue, chroma * 0.55, 88), 0x88);
-            s.backdropGlowB = withAlpha(tone(hue + 60, chroma * 0.45, 90), 0x66);
-            s.glassFillTop = 0x99FFFFFF;
-            s.glassFillBottom = 0x5CFFFFFF;
-            s.glassRimTop = 0xFFFFFFFF;
-            s.glassRimBottom = 0x80FFFFFF;
-            s.glassShadow = 0x1F241A4D;
-            s.glassTint = s.primary;
-            s.glassSelected = 0xFFFFFFFF;
-            s.glassSelectedText = 0xFF111116;
-            s.glassTrack = 0x1F000000;
-            s.glassThumb = 0xFFFFFFFF;
-            s.switchOn = 0xFF34C759;
+            // Instrument cluster — day cockpit: brushed alloy plates, dark ticks, red needle.
+            s.led = 0xFF128F45;
+            s.primary = s.led;
+            s.primaryContainer = tone(hue, Math.max(chroma, 0.08), 88);
+            s.onPrimaryContainer = tone(hue, Math.max(chroma, 0.08), 20);
+
+            s.plateTop = tone(hue, chroma * 0.06, 94);
+            s.plateMid = tone(hue, chroma * 0.06, 88);
+            s.plateBottom = tone(hue, chroma * 0.08, 80);
+            s.plateRim = tone(hue, chroma * 0.10, 60);
+            s.plateRimSoft = 0x59FFFFFF;
+            s.plateShadow = 0x38101613;
+
+            s.tickOff = tone(hue, chroma * 0.10, 62);
+            s.tickOffMajor = tone(hue, chroma * 0.10, 46);
+            s.needle = 0xFFD6352C;
+
+            s.cellBg = 0xFF0B100E;
+            s.cellEdge = tone(hue, chroma * 0.10, 26);
+            s.digit = 0xFFF4FFF8;
+            s.digitDim = tone(hue, chroma * 0.16, 68);
+
+            s.ink = tone(hue, chroma * 0.10, 12);
+            s.inkDim = tone(hue, chroma * 0.12, 38);
+            s.surface = tone(hue, chroma * 0.05, 90);
+            s.onSurface = s.ink;
+            s.onSurfaceVariant = s.inkDim;
+            s.outline = s.plateRim;
+            s.outlineVariant = s.tickOff;
+            s.surfaceContainerLowest = s.plateTop;
+            s.surfaceContainerLow = s.plateTop;
+            s.surfaceContainer = s.plateMid;
+            s.surfaceContainerHigh = s.plateMid;
+            s.surfaceContainerHighest = s.plateBottom;
+
+            s.backdropTop = tone(hue, chroma * 0.05, 90);
+            s.backdropBottom = tone(hue, chroma * 0.08, 80);
+            s.backdropGlow = withAlpha(tone(hue, Math.max(chroma, 0.08) * 0.45, 82), 0x66);
+            s.dots = 0x17000000;
+
+            s.selected = tone(hue, chroma * 0.06, 97);
+            s.selectedText = s.led;
+
+            s.swTrackOff = tone(hue, chroma * 0.08, 70);
+            s.swTrackOn = tone(hue, Math.max(chroma, 0.08) * 0.60, 46);
+            s.swKnobHi = 0xFFFFFFFF;
+            s.swKnobLo = 0xFFC3CEC7;
+            s.swKnobEdge = tone(hue, chroma * 0.10, 45);
         }
         return s;
     }

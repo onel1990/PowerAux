@@ -4,6 +4,7 @@ import android.Manifest;
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.app.Activity;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
@@ -46,6 +47,14 @@ public final class MainActivity extends Activity implements AudioService.Listene
 
     private static final int REQ_PERM = 11;
     private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
+
+    // Spotify-style Now Playing palette (independent of the app theme)
+    private static final int SP_BG = 0xFF121212;
+    private static final int SP_GREEN = 0xFF1DB954;
+    private static final int SP_TEXT = 0xFFFFFFFF;
+    private static final int SP_SUB = 0xFFB3B3B3;
+    private static final int SP_TRACK = 0x59FFFFFF;
+    private static final int SP_RIPPLE = 0x33FFFFFF;
     private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
 
     private Prefs prefs;
@@ -57,6 +66,10 @@ public final class MainActivity extends Activity implements AudioService.Listene
     private View libraryView;
     private View playerView;
     private View settingsView;
+
+    // now-playing backdrop: blurred album art + scrim behind the content layer
+    private ImageView playerBg;
+    private View playerContent;
 
     // library
     private static final int TAB_ARTISTS = 0;
@@ -80,7 +93,7 @@ public final class MainActivity extends Activity implements AudioService.Listene
     private TextView miniTitle;
     private TextView miniSub;
     private Ui.IconView miniPlay;
-    private View miniBarFill;
+    private Dash.MiniRuler miniRuler;
     private Drawable phList;
     private Drawable phMini;
     private Drawable phBig;
@@ -90,16 +103,13 @@ public final class MainActivity extends Activity implements AudioService.Listene
     private ImageView playerArt;
     private TextView pTitle;
     private TextView pSub;
-    private TextView pTime;
-    private TextView pTotal;
-    private Ui.M3Slider pSlider;
-    private Ui.IconView btnPlay;
-    private Ui.IconView btnNext;
-    private Ui.IconView btnPrev;
-    private Ui.IconView btnShuffle;
-    private Ui.IconView btnRepeat;
-    private Ui.Chip chipCf;
-    private Ui.Chip chip432;
+    private Dash.SeekGauge pSlider;
+    private Dash.GaugePlay btnPlay;
+    private Dash.DialButton btnNext;
+    private Dash.DialButton btnPrev;
+    private Dash.DialButton btnShuffle;
+    private Dash.DialButton btnRepeat;
+    private Dash.DialButton heartBtn;
     private boolean playerOpen = false;
     private boolean restorePlayer = false;
     private boolean sliderDragging = false;
@@ -258,22 +268,33 @@ public final class MainActivity extends Activity implements AudioService.Listene
             w.setNavigationBarColor(Color.TRANSPARENT);
             w.setNavigationBarContrastEnforced(false);
             w.setDecorFitsSystemWindows(false);
-            WindowInsetsController ic = w.getDecorView().getWindowInsetsController();
-            if (ic != null) {
-                int flags = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                ic.setSystemBarsAppearance(dark ? 0 : flags, flags);
-            }
         } else {
             w.setStatusBarColor(cs.surface);
             w.setNavigationBarColor(cs.surface);
-            View decor = w.getDecorView();
+        }
+        refreshSystemBars();
+    }
+
+    /**
+     * Status/nav icon colour: dark icons on the light app theme, light icons on the
+     * dark app theme, and always light icons while the (always dark) Spotify-style
+     * Now Playing screen is on top.
+     */
+    private void refreshSystemBars() {
+        boolean darkIcons = !dark && !playerOpen;
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController ic = getWindow().getDecorView().getWindowInsetsController();
+            if (ic == null) return;
+            int flags = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                    | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            ic.setSystemBarsAppearance(darkIcons ? flags : 0, flags);
+        } else {
             int flags = 0;
-            if (!dark) {
+            if (darkIcons) {
                 flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
                 if (Build.VERSION.SDK_INT >= 27) flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
             }
-            decor.setSystemUiVisibility(flags);
+            getWindow().getDecorView().setSystemUiVisibility(flags);
         }
     }
 
@@ -283,20 +304,19 @@ public final class MainActivity extends Activity implements AudioService.Listene
 
     private void buildUi() {
         root = new FrameLayout(this);
-        root.setBackground(new Glass.BackdropDrawable(cs));
+        root.setBackground(new Panel.BackdropDrawable(cs, this));
         content = new FrameLayout(this);
         content.setBackgroundColor(Color.TRANSPARENT);
         root.addView(content, new FrameLayout.LayoutParams(MATCH, MATCH));
 
-        phList = new Ui.ArtPlaceholder(cs.surfaceContainerHighest, cs.onSurfaceVariant, Ui.dp(this, 10));
-        phMini = new Ui.ArtPlaceholder(cs.surfaceContainerHighest, cs.onSurfaceVariant, Ui.dp(this, 10));
-        phBig = new Ui.ArtPlaceholder(cs.surfaceContainerHigh, cs.onSurfaceVariant, Ui.dp(this, 20));
+        phList = new Ui.ArtPlaceholder(cs.plateMid, cs.tickOffMajor, Ui.dp(this, 10));
+        phMini = new Ui.ArtPlaceholder(cs.plateMid, cs.tickOffMajor, Ui.dp(this, 10));
+        phBig = new Ui.ArtPlaceholder(cs.plateTop, cs.tickOffMajor, Ui.dp(this, 20));
 
         libraryView = buildLibrary();
         playerView = buildPlayer();
         settingsView = buildSettings();
-        playerView.setBackground(overlayBackground());
-        settingsView.setBackground(overlayBackground());
+        settingsView.setBackground(new Panel.BackdropDrawable(cs, this));
 
         content.addView(libraryView, new FrameLayout.LayoutParams(MATCH, MATCH));
         content.addView(playerView, new FrameLayout.LayoutParams(MATCH, MATCH));
@@ -314,7 +334,7 @@ public final class MainActivity extends Activity implements AudioService.Listene
                     android.graphics.Insets i = in.getInsets(
                             WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
                     libraryView.setPadding(i.left, i.top, i.right, i.bottom);
-                    playerView.setPadding(i.left, i.top, i.right, i.bottom);
+                    playerContent.setPadding(i.left, i.top, i.right, i.bottom);
                     settingsView.setPadding(i.left, i.top, i.right, i.bottom);
                     return in;
                 }
@@ -322,30 +342,6 @@ public final class MainActivity extends Activity implements AudioService.Listene
             root.requestApplyInsets();
         }
         setContentView(root);
-    }
-
-    /**
-     * Player / Settings sit over the library. On API 31+ the library is blurred
-     * and these screens use a translucent scrim, so panels read as real glass.
-     * Below 31 they fall back to their own opaque mesh backdrop.
-     */
-    private android.graphics.drawable.Drawable overlayBackground() {
-        if (Build.VERSION.SDK_INT >= 31) {
-            int a = dark ? 0x8C000000 : 0x59FFFFFF;
-            int b = dark ? 0xC8000000 : 0x99FFFFFF;
-            return new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{a, b});
-        }
-        return new Glass.BackdropDrawable(cs);
-    }
-
-    private void setBackdropBlur(boolean on) {
-        if (Build.VERSION.SDK_INT < 31) return;
-        if (on) {
-            libraryView.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(
-                    26f, 26f, android.graphics.Shader.TileMode.CLAMP));
-        } else {
-            libraryView.setRenderEffect(null);
-        }
     }
 
     private LinearLayout buildLibrary() {
@@ -370,7 +366,7 @@ public final class MainActivity extends Activity implements AudioService.Listene
                 }));
         v.addView(header);
 
-        // tabs — Liquid Glass segmented control
+        // tabs — instrument-cluster segmented control
         tabsSeg = new Ui.Segmented(this, cs, new String[]{"Artists", "Albums", "Songs"});
         tabsSeg.setSelected(2, false);
         tabsSeg.setOnSelect(new Ui.Segmented.OnSelect() {
@@ -488,13 +484,12 @@ public final class MainActivity extends Activity implements AudioService.Listene
         emptyView.setVisibility(View.GONE);
         area.addView(emptyView, new FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER));
 
-        // mini player — floating glass capsule (Liquid Glass tab accessory)
+        // mini player — instrument strip: plate card with a ticked progress ruler
         miniWrap = new FrameLayout(this);
         miniWrap.setPadding(Ui.dpi(this, 14), Ui.dpi(this, 2), Ui.dpi(this, 14), Ui.dpi(this, 12));
         miniCard = new FrameLayout(this);
-        miniCard.setBackground(Glass.clickable(this, cs, Glass.CAPSULE, cs.ripple));
-        Ui.clipRounded(miniCard, Ui.dp(this, 28));
-        miniCard.setElevation(Ui.dp(this, 6));
+        miniCard.setBackground(Panel.clickable(this, cs, 18f, cs.ripple));
+        Ui.clipRounded(miniCard, Ui.dp(this, 18));
         miniCard.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View x) {
@@ -505,7 +500,7 @@ public final class MainActivity extends Activity implements AudioService.Listene
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(Ui.dpi(this, 10), Ui.dpi(this, 8), Ui.dpi(this, 8), Ui.dpi(this, 8));
+        row.setPadding(Ui.dpi(this, 10), Ui.dpi(this, 8), Ui.dpi(this, 8), Ui.dpi(this, 20));
         miniArt = new ImageView(this);
         miniArt.setScaleType(ImageView.ScaleType.CENTER_CROP);
         Ui.clipRounded(miniArt, Ui.dp(this, 12));
@@ -532,13 +527,12 @@ public final class MainActivity extends Activity implements AudioService.Listene
                     }
                 });
         row.addView(miniPlay);
-        miniCard.addView(row, new FrameLayout.LayoutParams(MATCH, Ui.dpi(this, 62)));
-        miniBarFill = new View(this);
-        miniBarFill.setBackgroundColor(cs.primary);
-        FrameLayout.LayoutParams bplp = new FrameLayout.LayoutParams(0, Ui.dpi(this, 3));
-        bplp.gravity = Gravity.BOTTOM | Gravity.START;
+        miniCard.addView(row, new FrameLayout.LayoutParams(MATCH, Ui.dpi(this, 68)));
+        miniRuler = new Dash.MiniRuler(this);
+        FrameLayout.LayoutParams bplp = new FrameLayout.LayoutParams(MATCH, Ui.dpi(this, 14));
+        bplp.gravity = Gravity.BOTTOM;
         bplp.bottomMargin = Ui.dpi(this, 1);
-        miniCard.addView(miniBarFill, bplp);
+        miniCard.addView(miniRuler, bplp);
         miniWrap.addView(miniCard, new FrameLayout.LayoutParams(MATCH, WRAP));
         miniWrap.setVisibility(View.GONE);
         v.addView(miniWrap);
@@ -549,17 +543,167 @@ public final class MainActivity extends Activity implements AudioService.Listene
         return new LinearLayout.LayoutParams(Ui.dpi(this, wDp), Ui.dpi(this, wDp));
     }
 
-    private LinearLayout buildPlayer() {
+    /** Elastic space between transport buttons: equal weight keeps the row symmetric at any width. */
+    private LinearLayout.LayoutParams ctrlGap() {
+        return new LinearLayout.LayoutParams(0, 1, 1f);
+    }
+
+    /** Equal-width slot that centres one button — used for the player's utility row. */
+    private View utilSlot(View child) {
+        FrameLayout box = new FrameLayout(this);
+        box.addView(child, new FrameLayout.LayoutParams(Ui.dpi(this, 44), Ui.dpi(this, 44), Gravity.CENTER));
+        box.setLayoutParams(new LinearLayout.LayoutParams(0, WRAP, 1f));
+        return box;
+    }
+
+    /** Small instrument dial with a coloured glyph (shuffle / repeat / heart / footer icons). */
+    private Dash.DialButton dial(int kind, int color, View.OnClickListener click) {
+        Dash.DialButton b = new Dash.DialButton(this, kind);
+        b.setColor(color);
+        b.setOnClickListener(click);
+        return b;
+    }
+
+    // ------------------------------------------------------------------
+    // player sheets (overflow / up next / audio effects)
+    // ------------------------------------------------------------------
+
+    private void showPlayerMenu() {
+        new android.app.AlertDialog.Builder(this)
+                .setItems(new String[]{"Up next", "Audio effects", "Stop playback"},
+                        new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface d, int which) {
+                                if (which == 0) showQueueDialog();
+                                else if (which == 1) showFxDialog();
+                                else {
+                                    AudioService s = s();
+                                    if (s != null) s.stopPlayback();
+                                    closePlayer(true);
+                                }
+                            }
+                        })
+                .show();
+    }
+
+    private void showQueueDialog() {
+        final AudioService s = s();
+        if (s == null) return;
+        final List<Library.Song> queue = s.queueInOrder();
+        if (queue.isEmpty()) return;
+        int cur = s.queuePos();
+        String[] items = new String[queue.size()];
+        for (int i = 0; i < queue.size(); i++) {
+            Library.Song t = queue.get(i);
+            items[i] = (i == cur ? "\u25B6  " : "     ") + t.title + " \u2014 " + t.displayArtist();
+        }
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Up next")
+                .setItems(items, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        s.jumpToQueuePos(which);
+                        updatePlayer();
+                        updateMini();
+                    }
+                })
+                .show();
+    }
+
+    private void showFxDialog() {
+        final AudioService s = s();
+        if (s == null) return;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(Ui.dpi(this, 24), Ui.dpi(this, 12), Ui.dpi(this, 24), Ui.dpi(this, 4));
+
+        // Volume lives here now that the Now Playing screen is Spotify-style (no volume row there).
+        LinearLayout volBox = new LinearLayout(this);
+        volBox.setOrientation(LinearLayout.VERTICAL);
+        volBox.addView(Ui.text(this, "Volume", 16, cs.onSurface, false));
+        Ui.M3Slider vol = new Ui.M3Slider(this, cs.led, cs.tickOff, cs.needle);
+        vol.setProgress(prefs.volume());
+        vol.setOnChange(new Ui.M3Slider.OnChange() {
+            @Override
+            public void onChange(float p, boolean fromUser) {
+                if (!fromUser) return;
+                AudioService svc = s();
+                if (svc != null) svc.setVolume(p);
+            }
+        });
+        LinearLayout.LayoutParams vblp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        vblp.bottomMargin = Ui.dpi(this, 8);
+        volBox.addView(vol, new LinearLayout.LayoutParams(MATCH, WRAP));
+        box.addView(volBox, vblp);
+
+        LinearLayout r1 = new LinearLayout(this);
+        r1.setOrientation(LinearLayout.HORIZONTAL);
+        r1.setGravity(Gravity.CENTER_VERTICAL);
+        r1.addView(Ui.text(this, "Crossfeed", 16, cs.onSurface, false),
+                new LinearLayout.LayoutParams(0, WRAP, 1f));
+        Ui.M3Switch sw1 = new Ui.M3Switch(this, cs);
+        sw1.setChecked(s.crossfeed());
+        sw1.setOnChecked(new Ui.M3Switch.OnChecked() {
+            @Override
+            public void onChecked(boolean checked) {
+                AudioService svc = s();
+                if (svc != null) svc.setCrossfeed(checked, svc.crossfeedAmount());
+            }
+        });
+        r1.addView(sw1);
+        box.addView(r1, new LinearLayout.LayoutParams(MATCH, Ui.dpi(this, 52)));
+
+        LinearLayout r2 = new LinearLayout(this);
+        r2.setOrientation(LinearLayout.HORIZONTAL);
+        r2.setGravity(Gravity.CENTER_VERTICAL);
+        r2.addView(Ui.text(this, "432 Hz tuning", 16, cs.onSurface, false),
+                new LinearLayout.LayoutParams(0, WRAP, 1f));
+        Ui.M3Switch sw2 = new Ui.M3Switch(this, cs);
+        sw2.setChecked(s.tune432());
+        sw2.setOnChecked(new Ui.M3Switch.OnChecked() {
+            @Override
+            public void onChecked(boolean checked) {
+                AudioService svc = s();
+                if (svc != null) svc.setTuning432(checked);
+            }
+        });
+        r2.addView(sw2);
+        box.addView(r2, new LinearLayout.LayoutParams(MATCH, Ui.dpi(this, 52)));
+
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Audio effects")
+                .setView(box)
+                .setPositiveButton("Done", null)
+                .show();
+    }
+
+    private View buildPlayer() {
+        // Spotify-style Now Playing. It owns its own dark palette (near-black base,
+        // white type, #1DB954 accent) whatever the app theme is, and the album art is
+        // stretched full-bleed behind a dark gradient scrim as a blurred colour wash.
+        final FrameLayout rootP = new FrameLayout(this);
+        rootP.setBackgroundColor(SP_BG);
+
+        playerBg = new ImageView(this);
+        playerBg.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        rootP.addView(playerBg, new FrameLayout.LayoutParams(MATCH, MATCH));
+
+        View scrim = new View(this);
+        scrim.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0x99000000, 0xD9000000, 0xFF000000}));
+        rootP.addView(scrim, new FrameLayout.LayoutParams(MATCH, MATCH));
+
         LinearLayout v = new LinearLayout(this);
         v.setOrientation(LinearLayout.VERTICAL);
         v.setBackgroundColor(Color.TRANSPARENT);
+        playerContent = v;
 
-        // top bar
+        // ---- top bar: collapse chevron, label, overflow (Spotify header)
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setPadding(Ui.dpi(this, 16), Ui.dpi(this, 10), Ui.dpi(this, 16), Ui.dpi(this, 4));
-        top.addView(Ui.iconButton(this, cs, Icon.DOWN, cs.onSurface, cs.ripple, 24, 44,
+        top.setPadding(Ui.dpi(this, 12), Ui.dpi(this, 10), Ui.dpi(this, 12), Ui.dpi(this, 4));
+        top.addView(Ui.iconButton(this, null, Icon.DOWN, SP_TEXT, SP_RIPPLE, 26, 44,
                 new View.OnClickListener() {
                     @Override
                     public void onClick(View x) {
@@ -567,17 +711,24 @@ public final class MainActivity extends Activity implements AudioService.Listene
                     }
                 }));
         top.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
-        TextView np = Ui.label(this, "NOW PLAYING", 11, cs.onSurfaceVariant);
+        TextView np = Ui.label(this, "NOW PLAYING", 11, SP_SUB);
         top.addView(np);
         top.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
-        top.addView(new View(this), new LinearLayout.LayoutParams(Ui.dpi(this, 44), Ui.dpi(this, 44)));
+        top.addView(Ui.iconButton(this, null, Icon.MORE, SP_TEXT, SP_RIPPLE, 22, 44,
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View x) {
+                        showPlayerMenu();
+                    }
+                }));
         v.addView(top);
 
-        // art
+        // ---- artwork: square album cover, rounded, soft shadow
         artWrap = new FrameLayout(this);
-        artWrap.setPadding(Ui.dpi(this, 26), Ui.dpi(this, 8), Ui.dpi(this, 26), Ui.dpi(this, 8));
+        artWrap.setPadding(Ui.dpi(this, 24), Ui.dpi(this, 6), Ui.dpi(this, 24), Ui.dpi(this, 16));
         v.addView(artWrap, new LinearLayout.LayoutParams(MATCH, 0, 1f));
-        playerArt = new Ui.RoundedImageView(this, Ui.dp(this, 28));
+        playerArt = new Ui.RoundedImageView(this, Ui.dp(this, 12));
+        Ui.lift(playerArt, this, 12, 12f);
         artWrap.addView(playerArt, new FrameLayout.LayoutParams(MATCH, MATCH, Gravity.CENTER));
         artWrap.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
             @Override
@@ -595,152 +746,150 @@ public final class MainActivity extends Activity implements AudioService.Listene
             }
         });
 
-        // fx chips (vertical column on the left side, under the album art)
-        LinearLayout chips = new LinearLayout(this);
-        chips.setOrientation(LinearLayout.VERTICAL);
-        chips.setGravity(Gravity.START);
-        chips.setPadding(Ui.dpi(this, 24), 0, 0, Ui.dpi(this, 4));
-        chipCf = new Ui.Chip(this, cs, "Crossfeed");
-        chipCf.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View x) {
-                AudioService s = s();
-                if (s == null) return;
-                s.setCrossfeed(!s.crossfeed(), s.crossfeedAmount());
-                updatePlayer();
-            }
-        });
-        chips.addView(chipCf, new LinearLayout.LayoutParams(WRAP, WRAP));
-        chip432 = new Ui.Chip(this, cs, "432 Hz tuning");
-        chip432.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View x) {
-                AudioService s = s();
-                if (s == null) return;
-                s.setTuning432(!s.tune432());
-                updatePlayer();
-            }
-        });
-        LinearLayout.LayoutParams c2lp = new LinearLayout.LayoutParams(WRAP, WRAP);
-        c2lp.setMargins(0, Ui.dpi(this, 8), 0, 0);
-        chips.addView(chip432, c2lp);
-        v.addView(chips, new LinearLayout.LayoutParams(MATCH, WRAP));
-
-        // title / subtitle
-        pTitle = Ui.text(this, "", 22, cs.onSurface, true);
+        // ---- track info: title + artist left, like button right
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        titleRow.setPadding(Ui.dpi(this, 24), 0, Ui.dpi(this, 12), 0);
+        LinearLayout titleCol = new LinearLayout(this);
+        titleCol.setOrientation(LinearLayout.VERTICAL);
+        pTitle = Ui.text(this, "", 24, SP_TEXT, true);
         pTitle.setSingleLine(true);
         pTitle.setEllipsize(TextUtils.TruncateAt.END);
-        pTitle.setGravity(Gravity.CENTER);
-        pTitle.setPadding(Ui.dpi(this, 24), Ui.dpi(this, 6), Ui.dpi(this, 24), 0);
-        v.addView(pTitle, new LinearLayout.LayoutParams(MATCH, WRAP));
-
-        pSub = Ui.text(this, "", 14.5f, cs.onSurfaceVariant, false);
+        pSub = Ui.text(this, "", 15, SP_SUB, false);
         pSub.setSingleLine(true);
         pSub.setEllipsize(TextUtils.TruncateAt.END);
-        pSub.setGravity(Gravity.CENTER);
-        pSub.setPadding(Ui.dpi(this, 24), Ui.dpi(this, 4), Ui.dpi(this, 24), 0);
-        v.addView(pSub, new LinearLayout.LayoutParams(MATCH, WRAP));
+        titleCol.addView(pTitle, new LinearLayout.LayoutParams(MATCH, WRAP));
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        subLp.topMargin = Ui.dpi(this, 3);
+        titleCol.addView(pSub, subLp);
+        titleRow.addView(titleCol, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        heartBtn = dial(Icon.HEART, SP_SUB, new View.OnClickListener() {
+            @Override
+            public void onClick(View x) {
+                AudioService s = s();
+                Library.Song cur = s == null ? null : s.current();
+                if (cur == null) return;
+                prefs.setFavorite(cur.id, !prefs.isFavorite(cur.id));
+                updatePlayer();
+            }
+        });
+        titleRow.addView(heartBtn, new LinearLayout.LayoutParams(Ui.dpi(this, 44), Ui.dpi(this, 44)));
+        v.addView(titleRow);
 
-        // glass dock: slider + times + transport
-        LinearLayout dock = new LinearLayout(this);
-        dock.setOrientation(LinearLayout.VERTICAL);
-        dock.setBackground(Glass.surface(this, cs, 34));
-        dock.setPadding(Ui.dpi(this, 8), Ui.dpi(this, 12), Ui.dpi(this, 8), Ui.dpi(this, 8));
-        Ui.lift(dock, this, 34, 8f);
-
+        // ---- scrubber: odometer-style seek gauge (ticked scale, needle, rolling digits)
         LinearLayout sl = new LinearLayout(this);
         sl.setOrientation(LinearLayout.VERTICAL);
-        sl.setPadding(Ui.dpi(this, 12), Ui.dpi(this, 0), Ui.dpi(this, 12), 0);
-        pSlider = new Ui.M3Slider(this, cs.primary, cs.glassTrack, cs.glassThumb);
-        pSlider.setOnChange(new Ui.M3Slider.OnChange() {
+        sl.setPadding(Ui.dpi(this, 12), Ui.dpi(this, 8), Ui.dpi(this, 12), 0);
+        pSlider = new Dash.SeekGauge(this);
+        pSlider.setOnChange(new Dash.SeekGauge.OnChange() {
             @Override
             public void onChange(float p, boolean fromUser) {
                 if (!fromUser) return;
                 sliderDragging = true;
                 AudioService s = s();
-                if (s != null) pTime.setText(Library.fmtDuration((long) (p * s.durationMs())));
+                long d = s == null ? 0 : s.durationMs();
+                pSlider.setTimes((long) (p * d), d);
             }
         });
         sl.addView(pSlider, new LinearLayout.LayoutParams(MATCH, WRAP));
-        LinearLayout times = new LinearLayout(this);
-        times.setOrientation(LinearLayout.HORIZONTAL);
-        pTime = Ui.text(this, "0:00", 12, cs.onSurfaceVariant, false);
-        pTotal = Ui.text(this, "0:00", 12, cs.onSurfaceVariant, false);
-        times.addView(pTime, new LinearLayout.LayoutParams(0, WRAP, 1f));
-        times.addView(pTotal);
-        sl.addView(times, new LinearLayout.LayoutParams(MATCH, WRAP));
+        v.addView(sl);
 
-        // transport controls
+        // ---- transport: shuffle, previous dial, play speedometer, next dial, repeat
         LinearLayout ctrl = new LinearLayout(this);
         ctrl.setOrientation(LinearLayout.HORIZONTAL);
         ctrl.setGravity(Gravity.CENTER);
-        ctrl.setPadding(Ui.dpi(this, 4), Ui.dpi(this, 4), Ui.dpi(this, 4), Ui.dpi(this, 2));
-        btnShuffle = Ui.iconButton(this, cs, Icon.SHUFFLE, cs.onSurfaceVariant, cs.ripple, 22, 46,
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View x) {
-                        AudioService s = s();
-                        if (s == null) return;
-                        s.setShuffle(!s.isShuffle());
-                        updatePlayer();
-                    }
-                });
+        ctrl.setPadding(Ui.dpi(this, 8), Ui.dpi(this, 6), Ui.dpi(this, 8), Ui.dpi(this, 4));
+        btnShuffle = dial(Icon.SHUFFLE, SP_SUB, new View.OnClickListener() {
+            @Override
+            public void onClick(View x) {
+                AudioService s = s();
+                if (s == null) return;
+                s.setShuffle(!s.isShuffle());
+                updatePlayer();
+            }
+        });
         ctrl.addView(btnShuffle, ctrlLp(46));
-        btnPrev = Ui.iconButton(this, cs, Icon.PREV, cs.onSurface, cs.ripple, 28, 54,
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View x) {
-                        AudioService s = s();
-                        if (s != null) s.prev();
-                    }
-                });
-        ctrl.addView(btnPrev, ctrlLp(54));
-        btnPlay = Ui.filledIconButton(this, cs, Icon.PLAY, cs.onPrimary, cs.primary, cs.ripple, 30, 66,
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View x) {
-                        AudioService s = s();
-                        if (s != null) s.togglePlay();
-                    }
-                });
-        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(Ui.dpi(this, 66), Ui.dpi(this, 66));
-        plp.setMargins(Ui.dpi(this, 14), 0, Ui.dpi(this, 14), 0);
-        ctrl.addView(btnPlay, plp);
-        btnNext = Ui.iconButton(this, cs, Icon.NEXT, cs.onSurface, cs.ripple, 28, 54,
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View x) {
-                        AudioService s = s();
-                        if (s != null) s.next();
-                    }
-                });
-        ctrl.addView(btnNext, ctrlLp(54));
-        btnRepeat = Ui.iconButton(this, cs, Icon.REPEAT, cs.onSurfaceVariant, cs.ripple, 22, 46,
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View x) {
-                        AudioService s = s();
-                        if (s == null) return;
-                        s.setRepeat((s.repeatMode() + 1) % 3);
-                        updatePlayer();
-                    }
-                });
+        ctrl.addView(new View(this), ctrlGap());
+        btnPrev = new Dash.DialButton(this, Icon.PREV);
+        btnPrev.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View x) {
+                AudioService s = s();
+                if (s != null) s.prev();
+            }
+        });
+        ctrl.addView(btnPrev, ctrlLp(58));
+        ctrl.addView(new View(this), ctrlGap());
+        btnPlay = new Dash.GaugePlay(this);
+        btnPlay.setKind(Icon.PLAY);
+        btnPlay.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View x) {
+                AudioService s = s();
+                if (s != null) s.togglePlay();
+            }
+        });
+        ctrl.addView(btnPlay, ctrlLp(92));
+        ctrl.addView(new View(this), ctrlGap());
+        btnNext = new Dash.DialButton(this, Icon.NEXT);
+        btnNext.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View x) {
+                AudioService s = s();
+                if (s != null) s.next();
+            }
+        });
+        ctrl.addView(btnNext, ctrlLp(58));
+        ctrl.addView(new View(this), ctrlGap());
+        btnRepeat = dial(Icon.REPEAT, SP_SUB, new View.OnClickListener() {
+            @Override
+            public void onClick(View x) {
+                AudioService s = s();
+                if (s == null) return;
+                s.setRepeat((s.repeatMode() + 1) % 3);
+                updatePlayer();
+            }
+        });
         ctrl.addView(btnRepeat, ctrlLp(46));
-        dock.addView(sl, new LinearLayout.LayoutParams(MATCH, WRAP));
-        dock.addView(ctrl, new LinearLayout.LayoutParams(MATCH, WRAP));
-        LinearLayout.LayoutParams dockLp = new LinearLayout.LayoutParams(MATCH, WRAP);
-        dockLp.setMargins(Ui.dpi(this, 16), Ui.dpi(this, 6), Ui.dpi(this, 16), Ui.dpi(this, 14));
-        v.addView(dock, dockLp);
+        v.addView(ctrl, new LinearLayout.LayoutParams(MATCH, WRAP));
 
-        return v;
+        // ---- bottom row: queue / audio effects / stop (Spotify-style footer icons)
+        LinearLayout bottom = new LinearLayout(this);
+        bottom.setOrientation(LinearLayout.HORIZONTAL);
+        bottom.setGravity(Gravity.CENTER_VERTICAL);
+        bottom.setPadding(Ui.dpi(this, 20), Ui.dpi(this, 2), Ui.dpi(this, 20), Ui.dpi(this, 12));
+        bottom.addView(utilSlot(dial(Icon.QUEUE, SP_SUB, new View.OnClickListener() {
+            @Override
+            public void onClick(View x) {
+                showQueueDialog();
+            }
+        })));
+        bottom.addView(utilSlot(dial(Icon.TUNE, SP_SUB, new View.OnClickListener() {
+            @Override
+            public void onClick(View x) {
+                showFxDialog();
+            }
+        })));
+        bottom.addView(utilSlot(dial(Icon.STOP, SP_SUB, new View.OnClickListener() {
+            @Override
+            public void onClick(View x) {
+                AudioService s = s();
+                if (s != null) s.stopPlayback();
+                closePlayer(true);
+            }
+        })));
+        v.addView(bottom, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        rootP.addView(v, new FrameLayout.LayoutParams(MATCH, MATCH));
+        return rootP;
     }
 
     private LinearLayout settingsCard() {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(Glass.surface(this, cs, 28));
+        card.setBackground(Panel.surface(this, cs, 16));
         card.setPadding(Ui.dpi(this, 16), Ui.dpi(this, 14), Ui.dpi(this, 16), Ui.dpi(this, 14));
-        Ui.lift(card, this, 28, 4f);
         return card;
     }
 
@@ -750,17 +899,29 @@ public final class MainActivity extends Activity implements AudioService.Listene
         return lp;
     }
 
-    private TextView cardLabel(String s) {
-        TextView t = Ui.label(this, s, 11, cs.onSurfaceVariant);
+    /** Instrument-print card title with a red index tick (APPEARANCE, SOUND, ABOUT). */
+    private View cardLabel(String s) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        View tick = new View(this);
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(cs.needle);
+        g.setCornerRadius(Ui.dp(this, 1.5f));
+        tick.setBackground(g);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(Ui.dpi(this, 3), Ui.dpi(this, 12));
+        tlp.rightMargin = Ui.dpi(this, 8);
+        row.addView(tick, tlp);
+        row.addView(Ui.label(this, s, 11, cs.inkDim));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH, WRAP);
         lp.bottomMargin = Ui.dpi(this, 10);
-        t.setLayoutParams(lp);
-        return t;
+        row.setLayoutParams(lp);
+        return row;
     }
 
     private View hairline() {
         View d = new View(this);
-        d.setBackgroundColor(dark ? 0x24FFFFFF : 0x14000000);
+        d.setBackgroundColor(cs.plateRimSoft);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH, Math.max(1, Ui.dpi(this, 0.7f)));
         lp.topMargin = Ui.dpi(this, 12);
         lp.bottomMargin = Ui.dpi(this, 12);
@@ -881,7 +1042,7 @@ public final class MainActivity extends Activity implements AudioService.Listene
 
         LinearLayout cfAmt = new LinearLayout(this);
         cfAmt.setOrientation(LinearLayout.VERTICAL);
-        cfSlider = new Ui.M3Slider(this, cs.primary, cs.glassTrack, cs.glassThumb);
+        cfSlider = new Ui.M3Slider(this, cs.led, cs.tickOff, cs.needle);
         cfSlider.setOnChange(new Ui.M3Slider.OnChange() {
             @Override
             public void onChange(float p, boolean fromUser) {
@@ -965,9 +1126,9 @@ public final class MainActivity extends Activity implements AudioService.Listene
         // --- About
         LinearLayout aboutCard = settingsCard();
         aboutCard.addView(cardLabel("ABOUT"));
-        aboutCard.addView(Ui.text(this, "PowerAux 1.0", 16, cs.onSurface, true));
+        aboutCard.addView(Ui.text(this, "PowerAux 1.2", 16, cs.onSurface, true));
         TextView ab = Ui.text(this,
-                "Local music player · Liquid Glass · Crossfeed, 432 Hz tuning and 32-bit float HRA engine in the DSP path.",
+                "Local music player · Odometer dashboard · Crossfeed, 432 Hz tuning and 32-bit float HRA engine in the DSP path.",
                 13, cs.onSurfaceVariant, false);
         LinearLayout.LayoutParams ablp = new LinearLayout.LayoutParams(MATCH, WRAP);
         ablp.topMargin = Ui.dpi(this, 6);
@@ -993,7 +1154,6 @@ public final class MainActivity extends Activity implements AudioService.Listene
     private void openSettings(boolean animate) {
         settingsOpen = true;
         refreshSettingsState();
-        setBackdropBlur(true);
         settingsView.setVisibility(View.VISIBLE);
         if (animate) {
             settingsView.setAlpha(0f);
@@ -1006,7 +1166,6 @@ public final class MainActivity extends Activity implements AudioService.Listene
     private void closeSettings() {
         settingsOpen = false;
         settingsView.setVisibility(View.GONE);
-        if (!playerOpen) setBackdropBlur(false);
     }
 
     private void refreshSettingsState() {
@@ -1018,7 +1177,7 @@ public final class MainActivity extends Activity implements AudioService.Listene
             GradientDrawable g = new GradientDrawable();
             g.setShape(GradientDrawable.OVAL);
             g.setColor(Theme.PRESET_SEEDS[i]);
-            if (sel) g.setStroke(Ui.dpi(this, 3), cs.onSurface);
+            if (sel) g.setStroke(Ui.dpi(this, 2.5f), cs.led);
             seedDots[i].setBackground(g);
             seedDots[i].setSelected(sel);
         }
@@ -1036,8 +1195,8 @@ public final class MainActivity extends Activity implements AudioService.Listene
         if (s == null || s.current() == null) return;
         restorePlayer = false;
         playerOpen = true;
+        refreshSystemBars();
         updatePlayer();
-        setBackdropBlur(true);
         playerView.setVisibility(View.VISIBLE);
         if (animate) {
             int h = playerView.getHeight() > 0 ? playerView.getHeight() : Ui.dpi(this, 640);
@@ -1053,6 +1212,7 @@ public final class MainActivity extends Activity implements AudioService.Listene
         if (!playerOpen) return;
         restorePlayer = false;
         playerOpen = false;
+        refreshSystemBars();
         sliderDragging = false;
         if (animate) {
             int h = playerView.getHeight() > 0 ? playerView.getHeight() : Ui.dpi(this, 640);
@@ -1064,14 +1224,12 @@ public final class MainActivity extends Activity implements AudioService.Listene
                             if (!playerOpen) {
                                 playerView.setVisibility(View.GONE);
                                 playerView.animate().setListener(null);
-                                if (!settingsOpen) setBackdropBlur(false);
                             }
                         }
                     }).start();
         } else {
             playerView.setTranslationY(0f);
             playerView.setVisibility(View.GONE);
-            if (!settingsOpen) setBackdropBlur(false);
         }
     }
 
@@ -1116,14 +1274,20 @@ public final class MainActivity extends Activity implements AudioService.Listene
             if (s != null) {
                 long d = s.durationMs();
                 if (sliderDragging) {
-                    if (playerOpen) pTime.setText(Library.fmtDuration((long) (pSlider.getProgress() * d)));
+                    if (playerOpen) {
+                        long dragged = (long) (pSlider.getProgress() * d);
+                        pSlider.setTimes(dragged, d);
+                        btnPlay.setProgress(pSlider.getProgress());
+                    }
                     if (!pSlider.isDragging()) {
                         sliderDragging = false;
                         s.seekTo((long) (pSlider.getProgress() * d));
                     }
                 } else if (playerOpen && d > 0) {
-                    pSlider.setProgress((float) (s.positionMs() / (double) d));
-                    pTime.setText(Library.fmtDuration(s.positionMs()));
+                    float pr = (float) (s.positionMs() / (double) d);
+                    pSlider.setProgress(pr);
+                    pSlider.setTimes(s.positionMs(), d);
+                    btnPlay.setProgress(pr);
                 }
                 if (miniWrap.getVisibility() == View.VISIBLE) updateMiniProgress(s);
             }
@@ -1147,16 +1311,9 @@ public final class MainActivity extends Activity implements AudioService.Listene
     }
 
     private void updateMiniProgress(AudioService s) {
-        int w = miniCard.getWidth();
         long d = s.durationMs();
-        if (w <= 0 || d <= 0) return;
-        float p = Math.max(0f, Math.min(1f, (float) (s.positionMs() / (double) d)));
-        int nw = Math.round(w * p);
-        ViewGroup.LayoutParams lp = miniBarFill.getLayoutParams();
-        if (lp.width != nw) {
-            lp.width = nw;
-            miniBarFill.setLayoutParams(lp);
-        }
+        float p = d <= 0 ? 0f : (float) (s.positionMs() / (double) d);
+        miniRuler.setProgress(Math.max(0f, Math.min(1f, p)));
     }
 
     private void updatePlayer() {
@@ -1168,20 +1325,26 @@ public final class MainActivity extends Activity implements AudioService.Listene
         }
         pTitle.setText(t.title);
         pSub.setText(t.displayArtist() + " · " + t.displayAlbum());
-        ArtLoader.bind(playerArt, "a" + t.albumId, t, Ui.dpi(this, 300), phBig);
+        ArtLoader.bind(playerArt, "a" + t.albumId, t, Ui.dpi(this, 320), phBig);
+        ArtLoader.bind(playerBg, "bg" + t.albumId, t, 96, null);
         btnPlay.setKind(s.isPlaying() ? Icon.PAUSE : Icon.PLAY);
-        btnShuffle.setColor(s.isShuffle() ? cs.primary : cs.onSurfaceVariant);
+        btnShuffle.setColor(s.isShuffle() ? SP_GREEN : SP_SUB);
         int rep = s.repeatMode();
         btnRepeat.setKind(rep == 2 ? Icon.REPEAT_ONE : Icon.REPEAT);
-        btnRepeat.setColor(rep == 0 ? cs.onSurfaceVariant : cs.primary);
-        chipCf.setChecked(s.crossfeed());
-        chip432.setChecked(s.tune432());
+        btnRepeat.setColor(rep == 0 ? SP_SUB : SP_GREEN);
+        boolean fav = prefs.isFavorite(t.id);
+        heartBtn.setKind(fav ? Icon.HEART_FILL : Icon.HEART);
+        heartBtn.setColor(fav ? SP_GREEN : SP_SUB);
         long d = s.durationMs() > 0 ? s.durationMs() : t.durationMs;
-        pTotal.setText(Library.fmtDuration(d));
-        if (!sliderDragging && d > 0) {
-            pSlider.setProgress((float) (s.positionMs() / (double) d));
+        long pos = s.positionMs();
+        if (!sliderDragging) {
+            pSlider.setTimes(pos, d);
+            if (d > 0) {
+                float pr = (float) (pos / (double) d);
+                pSlider.setProgress(pr);
+                btnPlay.setProgress(pr);
+            }
         }
-        if (!sliderDragging) pTime.setText(Library.fmtDuration(s.positionMs()));
     }
 
     // ------------------------------------------------------------------
@@ -1335,6 +1498,7 @@ public final class MainActivity extends Activity implements AudioService.Listene
             texts.addView(sub, slp);
             addView(texts, tlp);
             dur = Ui.text(MainActivity.this, "", 12, cs.onSurfaceVariant, false);
+            dur.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD));
             dur.setVisibility(withDuration ? VISIBLE : GONE);
             addView(dur);
         }

@@ -33,6 +33,36 @@ public final class ArtLoader {
 
     private ArtLoader() {}
 
+    /** Receives the decoded art bitmap on the main thread (null when the song has no art). */
+    public interface Callback {
+        void onBitmap(Bitmap b);
+    }
+
+    /** Delivers raw art to a custom view; callback always fires, with null when there is no art. */
+    public static void load(final Context ctx, final Library.Song song, final int sizePx,
+                            final Callback cb) {
+        final String key = "raw@" + song.albumId + "@" + sizePx;
+        Bitmap hit = CACHE.get(key);
+        if (hit != null) {
+            cb.onBitmap(hit);
+            return;
+        }
+        final Context app = ctx.getApplicationContext();
+        POOL.execute(new Runnable() {
+            @Override
+            public void run() {
+                final Bitmap b = loadBitmap(app, song, sizePx);
+                MAIN.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (b != null) CACHE.put(key, b);
+                        cb.onBitmap(b);
+                    }
+                });
+            }
+        });
+    }
+
     public static void bind(final ImageView view, final String baseKey, final Library.Song song,
                             final int sizePx, final Drawable placeholder) {
         final String key = baseKey + "@" + sizePx;
@@ -47,7 +77,7 @@ public final class ArtLoader {
         POOL.execute(new Runnable() {
             @Override
             public void run() {
-                final Bitmap b = load(app, song, sizePx);
+                final Bitmap b = loadBitmap(app, song, sizePx);
                 if (b == null) return;
                 MAIN.post(new Runnable() {
                     @Override
@@ -60,7 +90,7 @@ public final class ArtLoader {
         });
     }
 
-    private static Bitmap load(Context ctx, Library.Song song, int sizePx) {
+    private static Bitmap loadBitmap(Context ctx, Library.Song song, int sizePx) {
         Uri uri = Uri.parse(song.uri);
         Bitmap b = null;
 

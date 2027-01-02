@@ -24,6 +24,13 @@ public final class Icon {
     public static final int CHECK = 14;
     public static final int CROSSFEED = 15;
     public static final int TUNE432 = 16;
+    public static final int MORE = 17;
+    public static final int HEART = 18;
+    public static final int HEART_FILL = 19;
+    public static final int VOL_LOW = 20;
+    public static final int VOL_HIGH = 21;
+    public static final int QUEUE = 22;
+    public static final int STOP = 23;
 
     private Icon() {}
 
@@ -95,28 +102,28 @@ public final class Icon {
             }
             case NEXT: {
                 Path p = new Path();
-                p.moveTo(6f, 5f);
-                p.lineTo(15.6f, 12f);
-                p.lineTo(6f, 19f);
+                p.moveTo(5.1f, 5f);
+                p.lineTo(14.7f, 12f);
+                p.lineTo(5.1f, 19f);
                 p.close();
                 Paint pst = new Paint(st);
                 pst.setStrokeWidth(2.2f);
                 c.drawPath(p, fl);
                 c.drawPath(p, pst);
-                c.drawRoundRect(new RectF(17.2f, 5f, 19.8f, 19f), 1.2f, 1.2f, fl);
+                c.drawRoundRect(new RectF(16.3f, 5f, 18.9f, 19f), 1.2f, 1.2f, fl);
                 break;
             }
             case PREV: {
                 Path p = new Path();
-                p.moveTo(18f, 5f);
-                p.lineTo(8.4f, 12f);
-                p.lineTo(18f, 19f);
+                p.moveTo(18.9f, 5f);
+                p.lineTo(9.3f, 12f);
+                p.lineTo(18.9f, 19f);
                 p.close();
                 Paint pst = new Paint(st);
                 pst.setStrokeWidth(2.2f);
                 c.drawPath(p, fl);
                 c.drawPath(p, pst);
-                c.drawRoundRect(new RectF(4.2f, 5f, 6.8f, 19f), 1.2f, 1.2f, fl);
+                c.drawRoundRect(new RectF(5.1f, 5f, 7.7f, 19f), 1.2f, 1.2f, fl);
                 break;
             }
             case SHUFFLE: {
@@ -235,6 +242,69 @@ public final class Icon {
                 Paint.FontMetrics fm = txt.getFontMetrics();
                 float base = 12f - (fm.ascent + fm.descent) / 2f;
                 c.drawText("432", 12f, base, txt);
+                break;
+            }
+            case MORE: {
+                c.drawCircle(5.2f, 12f, 1.7f, fl);
+                c.drawCircle(12f, 12f, 1.7f, fl);
+                c.drawCircle(18.8f, 12f, 1.7f, fl);
+                break;
+            }
+            case HEART:
+            case HEART_FILL: {
+                Path h = new Path();
+                h.moveTo(12f, 20.2f);
+                h.cubicTo(4.6f, 15.2f, 2.4f, 11.8f, 2.4f, 8.9f);
+                h.cubicTo(2.4f, 6.0f, 4.7f, 3.8f, 7.6f, 3.8f);
+                h.cubicTo(9.5f, 3.8f, 11.2f, 4.9f, 12f, 6.6f);
+                h.cubicTo(12.8f, 4.9f, 14.5f, 3.8f, 16.4f, 3.8f);
+                h.cubicTo(19.3f, 3.8f, 21.6f, 6.0f, 21.6f, 8.9f);
+                h.cubicTo(21.6f, 11.8f, 19.4f, 15.2f, 12f, 20.2f);
+                h.close();
+                if (kind == HEART_FILL) {
+                    c.drawPath(h, fl);
+                } else {
+                    Paint hs = new Paint(st);
+                    hs.setStrokeWidth(1.8f);
+                    c.drawPath(h, hs);
+                }
+                break;
+            }
+            case VOL_LOW:
+            case VOL_HIGH: {
+                Path sp = new Path();
+                sp.moveTo(3f, 9.4f);
+                sp.lineTo(6.6f, 9.4f);
+                sp.lineTo(11f, 5.4f);
+                sp.lineTo(11f, 18.6f);
+                sp.lineTo(6.6f, 14.6f);
+                sp.lineTo(3f, 14.6f);
+                sp.close();
+                c.drawPath(sp, fl);
+                Paint vs = new Paint(st);
+                vs.setStrokeWidth(1.8f);
+                c.drawArc(new RectF(9.6f, 8.4f, 16.4f, 15.6f), -58f, 116f, false, vs);
+                if (kind == VOL_HIGH) {
+                    c.drawArc(new RectF(9.6f, 4.8f, 21.6f, 19.2f), -62f, 124f, false, vs);
+                }
+                break;
+            }
+            case QUEUE: {
+                Path tr = new Path();
+                tr.moveTo(3.4f, 5.6f);
+                tr.lineTo(8.4f, 8.6f);
+                tr.lineTo(3.4f, 11.6f);
+                tr.close();
+                c.drawPath(tr, fl);
+                Paint qp = new Paint(st);
+                qp.setStrokeWidth(1.9f);
+                c.drawLine(11.2f, 8.6f, 20.4f, 8.6f, qp);
+                c.drawLine(3.4f, 14.6f, 20.4f, 14.6f, qp);
+                c.drawLine(3.4f, 18.6f, 20.4f, 18.6f, qp);
+                break;
+            }
+            case STOP: {
+                c.drawRoundRect(new RectF(6f, 6f, 18f, 18f), 2.2f, 2.2f, fl);
                 break;
             }
             default:

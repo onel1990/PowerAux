@@ -9,13 +9,13 @@ Offline Android music player written in pure Java — Liquid Glass (iOS 26 mater
 ## Features
 
 - Library: Artists, Albums and Songs tabs backed by MediaStore, album art thumbnails, durations.
-- Player: rounded album art, Crossfeed and 432 Hz tuning chips stacked vertically on the left under the album art, seek bar with live position, shuffle / prev / play-pause / next / repeat.
+- Player: Spotify-style Now Playing — always-dark theme (blurred full-bleed album art under a dark scrim, white type, #1DB954 green accent), rounded cover slot with the album art (rounded-corner artwork, soft shadow; placeholder panel when a track has no art), title/artist + like, **motorcycle-dashboard controls**: `SeekGauge` (tick ruler with red needle, mechanical rolling odometer digits `M:SS` / `MM:SS` / `H:MM:SS` with carry drums, total in a dim box, tap/drag to seek), `GaugePlay` (speedometer dial with 270° lit progress ring, red needle, hub play/pause glyph) and `DialButton` prev/next (dial plate, rim, radial ticks, red index mark, icon glyph), shuffle / repeat, queue / audio effects / stop footer. Volume lives in the Audio effects sheet.
 - DSP (pure Java, unit-testable on a desktop JVM — see `tools/DspTest.java`):
   - **Crossfeed** — BS2B-inspired: each ear gets a low-passed (700 Hz one-pole) copy of the opposite channel, so hard-panned content sits centred like speakers over headphones.
   - **432 Hz tuning** — streaming Catmull-Rom cubic resampler at 432/440 ratio (about −0.32 semitone, ~1.8 % slower; pitch and speed scale together).
   - **HRA sound engine** — decode → DSP → output all in 32-bit float: the decoder is asked for float PCM (`MediaFormat.KEY_PCM_ENCODING`), 24-bit packed / 32-bit int / float decoder buffers are all handled, and the AudioTrack runs in `ENCODING_PCM_FLOAT` at the source sample rate (44.1 kHz up to 192 kHz). Native 24-bit / 192 kHz playback on outputs that support it; the system resamples otherwise. Falls back to 16-bit PCM automatically on devices without float output; toggleable in Settings → Sound.
 - Playback: background `AudioService` (foreground service, MediaSession state, notification controls, media-button handling, auto-advance to the next track, restart-at-end).
-- Liquid Glass theming (translucent surfaces, specular rims, backdrop blur on Android 12+): System / Light / Dark, wallpaper-derived or seed colours, 6 built-in seeds.
+- Liquid Glass theming (translucent surfaces, specular rims, backdrop blur on Android 12+): System / Light / Dark, wallpaper-derived or seed colours, 7 built-in seeds (default: Spotify green).
 - Zero dependencies — Android SDK + JDK only.
 
 ## Install
@@ -66,6 +66,7 @@ app/src/main/java/com/tirex/poweraux/
   Theme.java          Liquid Glass colour scheme from seed / wallpaper (glass tokens in Theme.Scheme)
   Prefs.java          SharedPreferences wrapper
   Ui.java             widgets (rounded image view, chips, M3 switch, seek bar, ...)
+  Dash.java           dashboard widgets: SeekGauge (odometer), GaugePlay, DialButton
   Icon.java           vector icon drawer (canvas paths)
 app/src/main/res/     strings, colours, styles, notification and launcher icons
 tools/ApkPack.java    repacks APK with resources.arsc STORED + 4-byte aligned

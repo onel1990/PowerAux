@@ -93,6 +93,7 @@ public final class AudioService extends Service implements AudioEngine.Callback 
         engine.setCrossfeed(cfOn, cfAmount);
         engine.setTuning432(tune432);
         engine.setHra(hra);
+        engine.setVolume(prefs.volume());
 
         nm = getSystemService(NotificationManager.class);
         NotificationChannel ch = new NotificationChannel(CHANNEL, "Playback", NotificationManager.IMPORTANCE_LOW);
@@ -449,6 +450,33 @@ public final class AudioService extends Service implements AudioEngine.Callback 
 
     public boolean hra() {
         return hra;
+    }
+
+    /** App volume 0..1 (independent of the system media stream gain). */
+    public void setVolume(float v) {
+        float c = Math.max(0f, Math.min(1f, v));
+        engine.setVolume(c);
+        prefs.setVolume(c);
+    }
+
+    public float volume() {
+        return prefs.volume();
+    }
+
+    /** Queue in playback order (shuffle order included) for the Up Next list. */
+    public List<Library.Song> queueInOrder() {
+        List<Library.Song> out = new ArrayList<>();
+        for (int i = 0; i < order.size(); i++) out.add(queue.get(order.get(i)));
+        return out;
+    }
+
+    public int queuePos() {
+        return orderPos;
+    }
+
+    public void jumpToQueuePos(int i) {
+        if (i < 0 || i >= order.size()) return;
+        startTrackAt(i, true);
     }
 
     // ------------------------------------------------------------------

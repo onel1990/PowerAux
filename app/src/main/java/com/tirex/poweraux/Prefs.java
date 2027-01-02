@@ -44,4 +44,21 @@ public final class Prefs {
     // --- misc
     public boolean permAsked() { return sp.getBoolean("perm_asked", false); }
     public void setPermAsked(boolean v) { sp.edit().putBoolean("perm_asked", v).apply(); }
+
+    // --- player
+    public float volume() { return sp.getFloat("volume", 1f); }
+    public void setVolume(float v) { sp.edit().putFloat("volume", Math.max(0f, Math.min(1f, v))).apply(); }
+
+    public boolean isFavorite(long songId) {
+        return sp.getStringSet("favs", java.util.Collections.<String>emptySet())
+                .contains(String.valueOf(songId));
+    }
+
+    public void setFavorite(long songId, boolean on) {
+        java.util.Set<String> cur = new java.util.HashSet<>(
+                sp.getStringSet("favs", java.util.Collections.<String>emptySet()));
+        if (on) cur.add(String.valueOf(songId));
+        else cur.remove(String.valueOf(songId));
+        sp.edit().putStringSet("favs", cur).apply();
+    }
 }
